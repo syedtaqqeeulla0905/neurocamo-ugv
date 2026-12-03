@@ -22,6 +22,7 @@ const PHASE_LABELS = {
 
 const state = {
   activeView: "view-recon",
+  modelMode: "snn", // "snn" | "yolo" | "both"
   samples: [],
   currentSampleId: "camo_marine",
   currentResult: null,
@@ -129,7 +130,18 @@ function setupNavigation() {
   const modeSelect = getEl("modeSelect");
   if (modeSelect) {
     modeSelect.addEventListener("change", (e) => {
-      switchView(e.target.value);
+      const targetView = e.target.value;
+      if (targetView === "view-compare" && state.modelMode !== "both") {
+        setModelMode("both", false);
+      }
+      switchView(targetView);
+    });
+  }
+
+  const modelModeSelect = getEl("modelModeSelect");
+  if (modelModeSelect) {
+    modelModeSelect.addEventListener("change", (e) => {
+      setModelMode(e.target.value, true);
     });
   }
 
@@ -150,6 +162,22 @@ function setupNavigation() {
     btnToggleMiniChart.addEventListener("click", () => {
       setMiniStripCollapsed(!state.miniCollapsed);
     });
+  }
+}
+
+function setModelMode(mode, retrigger = false) {
+  const normalized = ["snn", "yolo", "both"].includes(mode) ? mode : "snn";
+  state.modelMode = normalized;
+  const sel = getEl("modelModeSelect");
+  if (sel && sel.value !== normalized) {
+    sel.value = normalized;
+  }
+  setTxt(
+    "reconDetTitle",
+    normalized === "yolo" ? "YOLOv8 BASELINE DETECTION" : "SNN TACTICAL DETECTION"
+  );
+  if (retrigger && !state.isWebcamActive && !state.isRealSenseActive && state.currentSampleId) {
+    triggerSampleInference(state.currentSampleId);
   }
 }
 
@@ -723,15 +751,17 @@ function updateSessionReadouts(rec) {
   const liveSnn = computePhaseLiveStats(rec.samples, "snn_inference");
   const liveYolo = computePhaseLiveStats(rec.samples, "yolo_inference");
 
-  const snnAvg = phases.snn_inference?.avg_watts ?? liveSnn?.avg ?? null;
-  const snnPeak = phases.snn_inference?.peak_watts ?? liveSnn?.peak ?? null;
-  const snnTotalMj = phases.snn_inference?.total_energy_mj ?? null;
-  const snnInfMj = phases.snn_inference?.energy_per_inference_mj ?? null;
+  const snnHasRuns = phases.snn_inference ? (phases.snn_inference.runs ?? 1) > 0 : false;
+  const snnAvg = (snnHasRuns ? phases.snn_inference?.avg_watts : null) ?? liveSnn?.avg ?? null;
+  const snnPeak = (snnHasRuns ? phases.snn_inference?.peak_watts : null) ?? liveSnn?.peak ?? null;
+  const snnTotalMj = snnHasRuns ? (phases.snn_inference?.total_energy_mj ?? null) : null;
+  const snnInfMj = snnHasRuns ? (phases.snn_inference?.energy_per_inference_mj ?? null) : null;
 
-  const yoloAvg = phases.yolo_inference?.avg_watts ?? liveYolo?.avg ?? null;
-  const yoloPeak = phases.yolo_inference?.peak_watts ?? liveYolo?.peak ?? null;
-  const yoloTotalMj = phases.yolo_inference?.total_energy_mj ?? null;
-  const yoloInfMj = phases.yolo_inference?.energy_per_inference_mj ?? null;
+  const yoloHasRuns = phases.yolo_inference ? (phases.yolo_inference.runs ?? 1) > 0 : false;
+  const yoloAvg = (yoloHasRuns ? phases.yolo_inference?.avg_watts : null) ?? liveYolo?.avg ?? null;
+  const yoloPeak = (yoloHasRuns ? phases.yolo_inference?.peak_watts : null) ?? liveYolo?.peak ?? null;
+  const yoloTotalMj = yoloHasRuns ? (phases.yolo_inference?.total_energy_mj ?? null) : null;
+  const yoloInfMj = yoloHasRuns ? (phases.yolo_inference?.energy_per_inference_mj ?? null) : null;
 
   if (Number.isFinite(snnAvg)) {
     state.latestMeasuredSnnW = snnAvg;
@@ -981,7 +1011,7 @@ function buildEChartsOption(session, compact) {
       textStyle: { color: "#9fb0c7", fontSize: compact ? 10 : 11, fontFamily: "monospace" },
       itemWidth: 16,
       itemHeight: 8,
-      data: ["Baseline / Gap", "NeuroCamo SNN", "YOLOv8-Nano"],
+      data: ["Baseline / Gap", "NeuroCamo SNN"],
     },
     tooltip: {
       trigger: "axis",
@@ -1538,7 +1568,9 @@ async function triggerSampleInference(sampleId) {
   setProcessingState(true);
 
   try {
-    const res = await fetch(`/api/detect_sample/${sampleId}?yolo_conf=${state.yoloConf}`);
+    const res = await fetch(
+      `/api/detect_sample/${sampleId}?yolo_conf=${state.yoloConf}&model_mode=${encodeURIComponent(state.modelMode)}`
+    );
     if (!res.ok) {
       throw new Error(`Server returned status HTTP ${res.status}`);
     }
@@ -1639,6 +1671,7 @@ function setupEventListeners() {
     formData.append("image", file);
     formData.append("yolo_conf", state.yoloConf);
     formData.append("stream_quality", state.streamQuality);
+    formData.append("model_mode", state.modelMode);
 
     setProcessingState(true);
     try {
@@ -1905,6 +1938,7 @@ async function toggleLiveWebcam() {
             formData.append("env_filter", state.envFilter);
             formData.append("is_live", "1");
             formData.append("stream_quality", state.streamQuality);
+            formData.append("model_mode", state.modelMode);
 
             const res = await fetch("/api/detect", { method: "POST", body: formData });
             if (res.ok) {
@@ -1938,6 +1972,7 @@ async function toggleLiveWebcam() {
             env_filter: state.envFilter,
             is_live: true,
             stream_quality: state.streamQuality,
+            model_mode: state.modelMode,
           }),
         });
         const data = await res.json();
@@ -2000,6 +2035,7 @@ async function toggleRealSense() {
           env_filter: state.envFilter,
           is_live: true,
           stream_quality: state.streamQuality,
+          model_mode: state.modelMode,
         }),
       });
       const data = await res.json();
@@ -2106,7 +2142,7 @@ async function triggerEnvReeval(filter) {
     const res = await fetch("/api/env_reeval", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ env: filter, filter: filter, yolo_conf: state.yoloConf }),
+      body: JSON.stringify({ env: filter, filter: filter, yolo_conf: state.yoloConf, model_mode: state.modelMode }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();

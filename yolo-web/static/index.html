@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>YOLOv8-Nano Baseline Station — Laptop GPU Monitor</title>
+    <style>
+      :root {
+        --bg: #070b12;
+        --panel: #0e141f;
+        --panel-2: #121a27;
+        --border: rgba(255, 255, 255, 0.08);
+        --text: #e6edf7;
+        --muted: #8a9bb5;
+        --crimson: #ff4455;
+        --amber: #f5a300;
+        --cyan: #22d3ee;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        min-height: 100vh;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        flex-wrap: wrap;
+        padding: 12px 20px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      .brand { display: flex; align-items: center; gap: 10px; }
+      .brand-dot {
+        width: 12px; height: 12px; border-radius: 50%;
+        background: var(--crimson); box-shadow: 0 0 12px var(--crimson);
+      }
+      .brand-title { font-weight: 800; letter-spacing: 0.06em; font-size: 16px; }
+      .brand-title span { color: var(--crimson); }
+      .brand-sub { font-size: 11px; color: var(--muted); letter-spacing: 0.08em; }
+      .pill {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600;
+        background: rgba(255, 68, 85, 0.12); border: 1px solid rgba(255, 68, 85, 0.35);
+        color: #ff8a95;
+      }
+      .pill.hw { background: rgba(34, 211, 238, 0.1); border-color: rgba(34, 211, 238, 0.3); color: var(--cyan); }
+      .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .slider-wrap {
+        display: flex; align-items: center; gap: 8px;
+        background: var(--panel-2); border: 1px solid var(--border);
+        padding: 5px 10px; border-radius: 6px; font-size: 12px; color: var(--muted);
+      }
+      .slider-wrap strong { color: var(--amber); min-width: 32px; }
+      button {
+        cursor: pointer; border: 1px solid var(--border); border-radius: 6px;
+        padding: 7px 12px; font-size: 12px; font-weight: 600;
+        background: var(--panel-2); color: var(--text); transition: 0.15s;
+      }
+      button:hover { border-color: var(--crimson); }
+      button.primary { background: var(--crimson); border-color: var(--crimson); color: #fff; }
+      button.streaming { background: rgba(255, 68, 85, 0.25); border-color: var(--crimson); color: #fff; }
+
+      main { max-width: 1480px; margin: 0 auto; padding: 16px 20px 28px; display: flex; flex-direction: column; gap: 16px; }
+      .card {
+        background: var(--panel); border: 1px solid var(--border);
+        border-radius: 10px; overflow: hidden;
+      }
+      .card-head {
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+        padding: 10px 14px; border-bottom: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .card-title { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: var(--muted); text-transform: uppercase; }
+      .metrics { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+      .metrics strong { color: var(--text); font-family: Consolas, monospace; font-size: 13px; }
+      .metrics strong.crimson { color: var(--crimson); }
+      .metrics strong.amber { color: var(--amber); }
+
+      #powerCanvas { display: block; width: 100%; height: 150px; background: #05080f; }
+
+      .samples {
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+        gap: 10px; padding: 12px;
+      }
+      .sample-btn {
+        display: flex; flex-direction: column; text-align: left; padding: 0; overflow: hidden;
+        background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+      }
+      .sample-btn.active { border-color: var(--crimson); box-shadow: 0 0 0 1px var(--crimson); }
+      .sample-btn img { width: 100%; height: 86px; object-fit: cover; display: block; }
+      .sample-meta { padding: 7px 9px; }
+      .sample-cat { font-size: 10px; color: var(--crimson); text-transform: uppercase; letter-spacing: 0.06em; }
+      .sample-name { font-size: 12px; font-weight: 600; color: var(--text); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      .feeds { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      @media (max-width: 900px) { .feeds { grid-template-columns: 1fr; } }
+      .feed-box {
+        position: relative; background: #04070d; min-height: 340px;
+        display: flex; align-items: center; justify-content: center;
+      }
+      .feed-box img { max-width: 100%; max-height: 460px; object-fit: contain; display: none; }
+      .feed-box img.visible { display: block; }
+      .placeholder { color: var(--muted); font-size: 13px; text-align: center; padding: 24px; }
+
+      .kpi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+      @media (max-width: 900px) { .kpi-row { grid-template-columns: repeat(2, 1fr); } }
+      .kpi {
+        background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+      }
+      .kpi-lbl { font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+      .kpi-val { font-size: 22px; font-weight: 800; margin-top: 6px; font-family: Consolas, monospace; }
+      .kpi-val.crimson { color: var(--crimson); }
+      .kpi-val.amber { color: var(--amber); }
+      .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title">YOLOv8<span>-NANO</span> BASELINE STATION</div>
+          <div class="brand-sub">CONVENTIONAL DENSE CNN · LAPTOP GPU MONITOR</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <span class="pill hw" id="gpuBadge">GPU: PROBING...</span>
+        <span class="pill" id="liveRailBadge">RAIL: -- W</span>
+        <div class="slider-wrap">
+          <span>CONF:</span>
+          <input type="range" id="confSlider" min="5" max="50" value="15" />
+          <strong id="confVal">15%</strong>
+        </div>
+        <button id="btnCam" type="button">Start Live Cam</button>
+        <button id="btnUpload" class="primary" type="button">Upload Frame</button>
+        <input id="fileInput" type="file" accept=".jpg,.jpeg,.png,.bmp,.webp" style="display:none" />
+        <video id="camVideo" autoplay playsinline muted style="display:none"></video>
+        <canvas id="camCanvas" style="display:none"></canvas>
+      </div>
+    </header>
+
+    <main>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">LIVE LAPTOP GPU POWER TELEMETRY (YOLOv8-NANO)</div>
+          <div class="metrics">
+            <span>SOURCE: <strong id="pwrSource">--</strong></span>
+            <span>YOLO AVG: <strong class="crimson" id="mAvgW">-- W</strong></span>
+            <span>PEAK: <strong class="amber" id="mPeakW">-- W</strong></span>
+            <span>ENERGY / INF: <strong class="crimson" id="mEnergyMj">-- mJ</strong></span>
+            <span>LATENCY: <strong id="mLatency">-- ms</strong></span>
+          </div>
+        </div>
+        <canvas id="powerCanvas" width="1200" height="150"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">SHARED CAMOUFLAGE TEST SAMPLES (SAME INPUTS AS JETSON SNN)</div>
+          <div class="metrics"><span id="statusMsg">Select a sample or upload an image</span></div>
+        </div>
+        <div class="samples" id="sampleGrid"></div>
+      </div>
+
+      <div class="feeds">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">RAW OPTICAL FRAME</div>
+            <div class="metrics"><span id="rawMeta">--</span></div>
+          </div>
+          <div class="feed-box">
+            <img id="rawImg" alt="Raw Frame" />
+            <div class="placeholder" id="rawPh">Awaiting frame...</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">YOLOv8-NANO DETECTION (DENSE CNN)</div>
+            <div class="metrics"><strong class="crimson" id="yoloStatus">STANDBY</strong></div>
+          </div>
+          <div class="feed-box">
+            <img id="detImg" alt="YOLOv8 Detection" />
+            <div class="placeholder" id="detPh">Awaiting YOLOv8 inference...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-row">
+        <div class="kpi">
+          <div class="kpi-lbl">YOLOv8 Verdict</div>
+          <div class="kpi-val crimson" id="kVerdict">--</div>
+          <div class="kpi-sub" id="kDets">No detections yet</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-lbl">Measured GPU Avg Power</div>
+          <div class="kpi-val crimson" id="kAvgW">-- W</div>
+          <div class="kpi-sub" id="kPeakSub">Peak: -- W</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-lbl">Measured Energy / Frame</div>
+          <div class="kpi-val amber" id="kEnergy">-- mJ</div>
+          <div class="kpi-sub" id="kTheoEnergy">Theoretical: -- mJ</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-lbl">Mean Latency / FPS</div>
+          <div class="kpi-val" id="kLat">-- ms</div>
+          <div class="kpi-sub" id="kFps">-- FPS</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-lbl">Compute Complexity</div>
+          <div class="kpi-val amber" id="kGflops">8.70 GFLOPs</div>
+          <div class="kpi-sub">Dense MAC operations / frame</div>
+        </div>
+      </div>
+    </main>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let conf = 0.15;
+      let activeSampleId = null;
+      let camActive = false;
+      let camStream = null;
+      let camTimer = null;
+      let busyCam = false;
+
+      async function pollStatus() {
+        try {
+          const r = await fetch("/api/status");
+          const d = await r.json();
+          $("gpuBadge").textContent = `${d.accelerator} (${d.device.toUpperCase()})`;
+          $("liveRailBadge").textContent = `RAIL: ${Number(d.watts).toFixed(2)} W`;
+          $("pwrSource").textContent = d.is_estimated ? `${d.source} (EST)` : `${d.source} (HW)`;
+        } catch (_) {}
+      }
+
+      function drawPowerTrace(trace) {
+        const canvas = $("powerCanvas");
+        const ctx = canvas.getContext("2d");
+        const W = canvas.width, H = canvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = "#05080f";
+        ctx.fillRect(0, 0, W, H);
+
+        if (!trace || trace.length < 2) {
+          ctx.fillStyle = "#6b7c97";
+          ctx.font = "13px Consolas, monospace";
+          ctx.fillText("Run a sample or upload an image to record the YOLOv8 GPU power trace...", 24, H / 2);
+          return;
+        }
+
+        const padL = 52, padR = 20, padT = 18, padB = 24;
+        const maxT = Math.max(0.1, trace[trace.length - 1].t);
+        const vals = trace.map((p) => p.w);
+        const minW = Math.max(0, Math.floor(Math.min(...vals) - 2));
+        const maxW = Math.ceil(Math.max(...vals) + 2);
+        const spanW = Math.max(1, maxW - minW);
+
+        const xOf = (t) => padL + (t / maxT) * (W - padL - padR);
+        const yOf = (w) => H - padB - ((w - minW) / spanW) * (H - padT - padB);
+
+        // Highlight yolo_inference band
+        const yoloPts = trace.filter((p) => p.phase === "yolo_inference");
+        if (yoloPts.length >= 2) {
+          const x1 = xOf(yoloPts[0].t), x2 = xOf(yoloPts[yoloPts.length - 1].t);
+          ctx.fillStyle = "rgba(255, 68, 85, 0.14)";
+          ctx.fillRect(x1, padT, x2 - x1, H - padT - padB);
+          ctx.strokeStyle = "rgba(255, 68, 85, 0.45)";
+          ctx.strokeRect(x1, padT, x2 - x1, H - padT - padB);
+          ctx.fillStyle = "#ff6b7a";
+          ctx.font = "bold 11px Consolas, monospace";
+          ctx.fillText("YOLOv8 INFERENCE", x1 + 6, padT + 14);
+        }
+
+        // Grid + Y labels
+        ctx.strokeStyle = "rgba(255,255,255,0.06)";
+        ctx.fillStyle = "#7e90ac";
+        ctx.font = "11px Consolas, monospace";
+        for (let i = 0; i <= 4; i++) {
+          const wVal = minW + (spanW * i) / 4;
+          const y = yOf(wVal);
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+          ctx.fillText(`${wVal.toFixed(1)}W`, 6, y + 4);
+        }
+
+        // Plot line
+        ctx.lineWidth = 2.4;
+        for (let i = 1; i < trace.length; i++) {
+          const a = trace[i - 1], b = trace[i];
+          ctx.beginPath();
+          ctx.strokeStyle = b.phase === "yolo_inference" ? "#ff4455" : "#64748b";
+          ctx.moveTo(xOf(a.t), yOf(a.w));
+          ctx.lineTo(xOf(b.t), yOf(b.w));
+          ctx.stroke();
+        }
+      }
+
+      function applyResult(d) {
+        $("rawImg").src = d.input_png;
+        $("rawImg").classList.add("visible");
+        $("rawPh").style.display = "none";
+        $("detImg").src = d.result_png;
+        $("detImg").classList.add("visible");
+        $("detPh").style.display = "none";
+
+        $("rawMeta").textContent = `${d.filename} [${d.image_size[0]}x${d.image_size[1]}]`;
+        $("yoloStatus").textContent = d.status;
+        $("mAvgW").textContent = `${Number(d.avg_watts).toFixed(2)} W`;
+        $("mPeakW").textContent = `${Number(d.peak_watts).toFixed(2)} W`;
+        $("mEnergyMj").textContent = `${Number(d.energy_per_inf_mj).toFixed(1)} mJ`;
+        $("mLatency").textContent = `${Number(d.latency_ms).toFixed(1)} ms`;
+        $("pwrSource").textContent = d.is_estimated ? `${d.source} (EST)` : `${d.source} (HW)`;
+
+        $("kVerdict").textContent = d.boxes_count > 0 ? `${d.boxes_count} DETECTED` : "MISSED (0)";
+        $("kDets").textContent = d.detections && d.detections.length
+          ? d.detections.slice(0, 3).map((x) => `${x.class} (${x.conf}%)`).join(", ")
+          : `0 objects at >= ${Math.round(d.conf_threshold * 100)}% conf`;
+        $("kAvgW").textContent = `${Number(d.avg_watts).toFixed(2)} W`;
+        $("kPeakSub").textContent = `Peak: ${Number(d.peak_watts).toFixed(2)} W`;
+        $("kEnergy").textContent = `${Number(d.energy_per_inf_mj).toFixed(1)} mJ`;
+        $("kTheoEnergy").textContent = `Theoretical: ${d.theoretical_energy_mj} mJ`;
+        $("kLat").textContent = `${Number(d.latency_ms).toFixed(1)} ms`;
+        const fps = d.latency_ms > 0 ? (1000 / d.latency_ms).toFixed(1) : "--";
+        $("kFps").textContent = `Throughput: ~${fps} FPS`;
+        $("kGflops").textContent = `${d.gflops} GFLOPs`;
+
+        if (d.trace && d.trace.length) drawPowerTrace(d.trace);
+      }
+
+      async function runSample(id) {
+        activeSampleId = id;
+        document.querySelectorAll(".sample-btn").forEach((b) => b.classList.toggle("active", b.dataset.id === id));
+        $("statusMsg").textContent = "Benchmarking YOLOv8-Nano on laptop GPU...";
+        try {
+          const r = await fetch(`/api/detect_sample/${id}?conf=${conf}`);
+          const d = await r.json();
+          if (d.error) throw new Error(d.error);
+          applyResult(d);
+          $("statusMsg").textContent = `Completed: ${d.filename}`;
+        } catch (err) {
+          $("statusMsg").textContent = `Error: ${err.message}`;
+        }
+      }
+
+      async function loadSamples() {
+        const r = await fetch("/api/samples");
+        const d = await r.json();
+        const grid = $("sampleGrid");
+        grid.innerHTML = "";
+        (d.samples || []).forEach((s) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "sample-btn";
+          btn.dataset.id = s.id;
+          btn.innerHTML = `<img src="${s.thumb_url}" alt="${s.title}" /><div class="sample-meta"><div class="sample-cat">${s.category}</div><div class="sample-name">${s.title}</div></div>`;
+          btn.addEventListener("click", () => runSample(s.id));
+          grid.appendChild(btn);
+        });
+        if (d.samples && d.samples.length) runSample(d.samples[0].id);
+      }
+
+      $("confSlider").addEventListener("input", (e) => {
+        const v = parseInt(e.target.value, 10);
+        conf = v / 100;
+        $("confVal").textContent = `${v}%`;
+      });
+      $("confSlider").addEventListener("change", () => {
+        if (!camActive && activeSampleId) runSample(activeSampleId);
+      });
+
+      $("btnUpload").addEventListener("click", () => $("fileInput").click());
+      $("fileInput").addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        $("statusMsg").textContent = "Benchmarking uploaded frame...";
+        const fd = new FormData();
+        fd.append("image", file);
+        fd.append("conf", conf);
+        try {
+          const r = await fetch("/api/detect", { method: "POST", body: fd });
+          const d = await r.json();
+          if (d.error) throw new Error(d.error);
+          applyResult(d);
+          $("statusMsg").textContent = `Completed: ${d.filename}`;
+        } catch (err) {
+          $("statusMsg").textContent = `Error: ${err.message}`;
+        }
+        e.target.value = "";
+      });
+
+      $("btnCam").addEventListener("click", async () => {
+        if (camActive) {
+          camActive = false;
+          clearInterval(camTimer);
+          if (camStream) camStream.getTracks().forEach((t) => t.stop());
+          camStream = null;
+          $("btnCam").classList.remove("streaming");
+          $("btnCam").textContent = "Start Live Cam";
+          return;
+        }
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+          const vid = $("camVideo");
+          vid.srcObject = camStream;
+          await vid.play();
+          camActive = true;
+          $("btnCam").classList.add("streaming");
+          $("btnCam").textContent = "Stop Live Cam";
+          const canvas = $("camCanvas");
+          const ctx = canvas.getContext("2d");
+          camTimer = setInterval(() => {
+            if (!camActive || busyCam || vid.readyState < 2) return;
+            canvas.width = vid.videoWidth || 640;
+            canvas.height = vid.videoHeight || 480;
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(async (blob) => {
+              if (!blob || !camActive) return;
+              busyCam = true;
+              try {
+                const fd = new FormData();
+                fd.append("image", blob, "laptop_cam.jpg");
+                fd.append("conf", conf);
+                fd.append("is_live", "1");
+                const r = await fetch("/api/detect", { method: "POST", body: fd });
+                if (r.ok) applyResult(await r.json());
+              } finally {
+                busyCam = false;
+              }
+            }, "image/jpeg", 0.7);
+          }, 120);
+        } catch (err) {
+          alert("Webcam error: " + err.message);
+        }
+      });
+
+      drawPowerTrace([]);
+      pollStatus();
+      setInterval(pollStatus, 1000);
+      loadSamples();
+    </script>
+  </body>
+</html>

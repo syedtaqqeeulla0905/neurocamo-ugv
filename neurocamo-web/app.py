@@ -50,7 +50,6 @@ if NEUROCAMO_ROOT not in sys.path:
 
 from inference import ModelBundle, run_inference
 from power_monitor import PowerMonitor
-from ultralytics import YOLO
 
 HOST = os.environ.get("NEUROCAMO_HOST", "0.0.0.0")
 PORT = int(os.environ.get("NEUROCAMO_PORT", "8080"))
@@ -90,51 +89,8 @@ try:
 except Exception:
     pass
 
-def _ensure_cuda_nms_compat() -> None:
-    """If torchvision was built without CUDA NMS (common on Jetson pip wheels),
-    transparently run only the tiny final NMS step on CPU while keeping YOLOv8
-    backbone/neck/head inference 100% on CUDA GPU."""
-    if not torch.cuda.is_available():
-        return
-    try:
-        import torchvision
-        _b = torch.tensor([[0.0, 0.0, 10.0, 10.0]], device="cuda")
-        _s = torch.tensor([0.9], device="cuda")
-        torchvision.ops.nms(_b, _s, 0.5)
-    except Exception:
-        try:
-            import torchvision.ops as _tv_ops
-            _orig_nms = _tv_ops.nms
-
-            def _cpu_safe_nms(boxes, scores, iou_threshold):
-                if boxes.is_cuda:
-                    keep = _orig_nms(boxes.detach().cpu(), scores.detach().cpu(), iou_threshold)
-                    return keep.to(boxes.device)
-                return _orig_nms(boxes, scores, iou_threshold)
-
-            _tv_ops.nms = _cpu_safe_nms
-            print("  [INFO] Patched torchvision.ops.nms for Jetson CUDA compatibility")
-        except Exception:
-            pass
-
-
-_ensure_cuda_nms_compat()
-
-YOLO_PATH = os.path.join(NEUROCAMO_ROOT, "checkpoints", "yolov8n.pt")
-if not os.path.exists(YOLO_PATH):
-    YOLO_PATH = os.path.join(PROJECT_ROOT, "yolov8n.pt")
-
-try:
-    YOLO_MODEL = YOLO(YOLO_PATH)
-    # Warmup
-    dummy = np.zeros((128, 128, 3), dtype=np.uint8)
-    YOLO_MODEL(dummy, verbose=False, device=BUNDLE.device)
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    print("  [READY] YOLOv8-Nano Baseline Model Loaded (Live Head-to-Head Active)")
-except Exception as e:
-    YOLO_MODEL = None
-    print(f"  [WARN] YOLOv8 could not be loaded: {e}")
+# Pure SNN Edge Mode (YOLOv8 baseline runs on its own dedicated laptop dashboard)
+print("  [MODE] Pure NeuroCamo SNN Edge Deployment (No CNN/YOLO loaded)")
 
 
 # ── RFC 6455 WebSocket Hub & Hardware Power Telemetry ───────────────────────
@@ -754,7 +710,8 @@ def _attach_telemetry_and_energy(
         m1, m2 = 0, 0
         cmd = "PATROL SCAN (SECTOR CLEAR)"
         stanag_packet = "$STANAG,TRT:01,AZ:+0.00,EL:+0.00,RNG:0.0m,STAT:SCAN*1A"
-        packet = f"$UGV,SEQ:0482,CMD:PATROL,M1:0,M2:0,BRG:+0.0,PWR:{snn_power_w:.2f}W*1A"
+        _snn_pwr_disp = float(snn_power_w) if snn_power_w is not None else 0.0
+        packet = f"$UGV,SEQ:0482,CMD:PATROL,M1:0,M2:0,BRG:+0.0,PWR:{_snn_pwr_disp:.2f}W*1A"
 
     # Theoretical Horowitz 45nm CMOS synaptic energy computed from real firing sparsity (no random/fake power)
     total_synapses = 820417 * 16
@@ -783,12 +740,12 @@ def _attach_telemetry_and_energy(
         "ann_energy_mj": round(ann_theo_mj, 3),
         "energy_reduction_factor": f"{reduction}x",
         "measured_sparsity_pct": round(meas_sparsity * 100.0, 1),
-        "power_snn_w": round(float(snn_power_w), 3),
+        "power_snn_w": round(float(snn_power_w), 3) if snn_power_w is not None else None,
         "theoretical_horowitz_snn_energy_mj": round(snn_theo_mj, 3),
         "theoretical_horowitz_ann_energy_mj": round(ann_theo_mj, 3),
         "measured_snn_energy_mj": round(float(measured_snn_mj), 3) if measured_snn_mj is not None else None,
         "measured_yolo_energy_mj": round(float(measured_yolo_mj), 3) if measured_yolo_mj is not None else None,
-        "measured_snn_avg_watts": round(float(snn_power_w), 3),
+        "measured_snn_avg_watts": round(float(snn_power_w), 3) if snn_power_w is not None else None,
         "measured_yolo_avg_watts": round(float(yolo_power_w), 3) if yolo_power_w is not None else None,
         "source": source,
         "is_estimated": is_estimated,
@@ -805,87 +762,8 @@ def _attach_telemetry_and_energy(
         "command": cmd,
         "packet": packet,
         "stanag_packet": stanag_packet,
-        "power_snn_w": round(float(snn_power_w), 3),
+        "power_snn_w": round(float(snn_power_w), 3) if snn_power_w is not None else None,
         "power_ann_w": round(float(yolo_power_w), 3) if yolo_power_w is not None else None,
-        "source": source,
-        "is_estimated": is_estimated,
-    }
-
-
-def _run_yolo_single(bgr: np.ndarray, yolo_conf: float, power_w: float | None, measured_energy_mj: float | None, source: str, is_estimated: bool) -> dict:
-    _sync_cuda()
-    t_y_start = time.perf_counter()
-    y_res = YOLO_MODEL(bgr, conf=yolo_conf, verbose=False, device=BUNDLE.device)[0]
-    _sync_cuda()
-    t_yolo_ms = (time.perf_counter() - t_y_start) * 1000.0
-
-    yolo_bgr = y_res.plot()
-    n_boxes = len(y_res.boxes)
-    detections_list = []
-    for b in y_res.boxes:
-        c_id = int(b.cls[0])
-        c_conf = float(b.conf[0])
-        c_name = YOLO_MODEL.names[c_id]
-        detections_list.append({
-            "class": c_name,
-            "conf": round(c_conf * 100.0, 1),
-            "xyxy": [round(float(v), 1) for v in b.xyxy[0].tolist()],
-        })
-
-    if n_boxes == 0:
-        cv2.putText(
-            yolo_bgr,
-            f"YOLOv8-Nano: 0 OBJECTS (CONF >= {int(yolo_conf * 100)}%)",
-            (20, 45),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
-            (0, 70, 255),
-            2,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            yolo_bgr,
-            "Standard COCO texture anchors missed camouflaged target",
-            (20, 75),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
-            (180, 180, 200),
-            1,
-            cv2.LINE_AA,
-        )
-    else:
-        cv2.putText(
-            yolo_bgr,
-            f"YOLOv8: {n_boxes} OBJECT(S) DETECTED",
-            (20, 45),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
-            (0, 200, 255),
-            2,
-            cv2.LINE_AA,
-        )
-
-    ok_yolo, buf_yolo = cv2.imencode(".jpg", yolo_bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    yolo_b64 = "data:image/jpeg;base64," + base64.b64encode(buf_yolo).decode("ascii") if ok_yolo else ""
-
-    w_orig, h_orig = bgr.shape[1], bgr.shape[0]
-    yolo_gflops = round(float(8.70 * ((w_orig * h_orig) / (640.0 * 640.0))), 2)
-    yolo_gflops = max(4.2, min(14.8, yolo_gflops))
-    yolo_theo_mj = round(float((yolo_gflops * 1e9 * 4.6 * 1e-12) * 1000.0), 2)
-
-    return {
-        "available": True,
-        "conf_threshold": yolo_conf,
-        "boxes_count": n_boxes,
-        "detections": detections_list,
-        "latency_ms": round(t_yolo_ms, 1),
-        "power_w": round(float(power_w), 3) if power_w is not None else None,
-        "energy_mj": yolo_theo_mj,
-        "theoretical_energy_mj": yolo_theo_mj,
-        "measured_energy_mj": round(float(measured_energy_mj), 3) if measured_energy_mj is not None else None,
-        "gflops": yolo_gflops,
-        "status": f"{n_boxes} OBJECT(S) DETECTED" if n_boxes > 0 else f"0 OBJECTS (CONF >= {int(yolo_conf * 100)}%)",
-        "result_png": yolo_b64,
         "source": source,
         "is_estimated": is_estimated,
     }
@@ -894,14 +772,14 @@ def _run_yolo_single(bgr: np.ndarray, yolo_conf: float, power_w: float | None, m
 def _process_bgr(
     bgr: np.ndarray,
     filename: str = "input_frame",
-    yolo_conf: float = 0.15,
     env_filter: str = "normal",
     is_live: bool = False,
     stream_quality: str = "high",
 ):
-    """Fast single-pass processing for live streams, webcam frames, and non-benchmark re-evals."""
+    """Fast single-pass SNN processing for live streams, webcam frames, and re-evals."""
     bgr_proc, input_b64, jpeg_qual = _prepare_frame(bgr, env_filter, stream_quality)
     _sync_cuda()
+
     out = run_inference(BUNDLE, bgr_proc, is_live=is_live)
     _sync_cuda()
     _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=is_live)
@@ -911,66 +789,39 @@ def _process_bgr(
     src = str(live_snap["source"])
     is_est = bool(live_snap["is_estimated"])
 
-    yolo_data = {
-        "available": False,
-        "conf_threshold": yolo_conf,
-        "boxes_count": 0,
-        "detections": [],
-        "latency_ms": 0.0,
-        "power_w": None,
-        "energy_mj": None,
-        "theoretical_energy_mj": None,
-        "measured_energy_mj": None,
-        "gflops": 8.70,
-        "status": "YOLOv8 STANDBY (ACTIVE IN COMPARE VIEW)" if is_live else "YOLOv8 MODEL UNAVAILABLE",
-        "result_png": "",
-        "source": src,
-        "is_estimated": is_est,
-    }
-    yolo_pwr = None
-    if not is_live and YOLO_MODEL is not None:
-        try:
-            yolo_data = _run_yolo_single(bgr_proc, yolo_conf, None, None, src, is_est)
-            after_yolo = POWER_MONITOR.read_live()
-            yolo_pwr = float(after_yolo["watts"])
-            yolo_data["power_w"] = round(yolo_pwr, 3)
-        except Exception as ey:
-            print(f"YOLO comparison error: {ey}")
-            yolo_data["error"] = str(ey)
-
-    _attach_telemetry_and_energy(out, snn_pwr, yolo_pwr, None, None, src, is_est)
-    out["yolo_benchmark"] = yolo_data
+    _attach_telemetry_and_energy(out, snn_pwr, None, None, None, src, is_est)
     return out
 
 
 def _run_benchmark_pipeline(
     bgr: np.ndarray,
     filename: str = "uploaded_image",
-    yolo_conf: float = 0.15,
     env_filter: str = "normal",
     stream_quality: str = "high",
 ) -> dict:
-    """Serialized 5-phase live hardware benchmark:
-    idle_baseline (0.8s) -> snn_inference (>=1.1s, >=3 runs) -> cooldown (0.5s) ->
-    yolo_inference (>=1.1s, >=3 runs) -> post_idle (0.4s), streaming samples live via /ws/power.
+    """Serialized pure-SNN live hardware power benchmark:
+    idle_baseline (0.6s) -> snn_inference (>=1.1s, >=3 runs) -> post_idle (0.4s),
+    streaming real hardware power samples live via /ws/power.
     """
     bgr_proc, input_b64, jpeg_qual = _prepare_frame(bgr, env_filter, stream_quality)
     session_id = f"bench_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+
+    snn_latencies: list[float] = []
 
     with _benchmark_lock:
         try:
             # Phase 1: Idle Baseline
             POWER_MONITOR.start_session(session_id, image_name=filename, initial_phase="idle_baseline")
-            time.sleep(0.8)
+            time.sleep(0.6)
 
-            # Phase 2: NeuroCamo SNN Inference (Run 1 captures UI payload; subsequent runs sustain hardware load)
+            # Phase 2: NeuroCamo SNN Inference
             POWER_MONITOR.set_phase("snn_inference")
             t_snn_phase = time.perf_counter()
             _sync_cuda()
             t0 = time.perf_counter()
             out = run_inference(BUNDLE, bgr_proc, is_live=False)
             _sync_cuda()
-            snn_latencies: list[float] = [(time.perf_counter() - t0) * 1000.0]
+            snn_latencies.append((time.perf_counter() - t0) * 1000.0)
 
             while (time.perf_counter() - t_snn_phase) < 1.1 or len(snn_latencies) < 3:
                 t_r = time.perf_counter()
@@ -978,51 +829,11 @@ def _run_benchmark_pipeline(
                 _sync_cuda()
                 snn_latencies.append((time.perf_counter() - t_r) * 1000.0)
 
-            # Phase 3: Inter-model Cooldown Gap
-            POWER_MONITOR.set_phase("cooldown")
-            time.sleep(0.5)
-
-            # Phase 4: YOLOv8-Nano Inference
-            POWER_MONITOR.set_phase("yolo_inference")
-            t_yolo_phase = time.perf_counter()
-            yolo_latencies: list[float] = []
-            yolo_data: dict | None = None
-
-            if YOLO_MODEL is not None:
-                try:
-                    yolo_data = _run_yolo_single(bgr_proc, yolo_conf, None, None, "pending", False)
-                    yolo_latencies.append(float(yolo_data["latency_ms"]))
-                    while (time.perf_counter() - t_yolo_phase) < 1.1 or len(yolo_latencies) < 3:
-                        t_y = time.perf_counter()
-                        YOLO_MODEL(bgr_proc, conf=yolo_conf, verbose=False, device=BUNDLE.device)
-                        _sync_cuda()
-                        yolo_latencies.append((time.perf_counter() - t_y) * 1000.0)
-                except Exception as ey:
-                    print(f"YOLO benchmark error: {ey}")
-                    yolo_data = {
-                        "available": False,
-                        "conf_threshold": yolo_conf,
-                        "boxes_count": 0,
-                        "detections": [],
-                        "latency_ms": 0.0,
-                        "power_w": None,
-                        "energy_mj": None,
-                        "theoretical_energy_mj": None,
-                        "measured_energy_mj": None,
-                        "gflops": 8.70,
-                        "status": "YOLOv8 ERROR",
-                        "result_png": "",
-                        "error": str(ey),
-                    }
-            else:
-                time.sleep(0.3)
-
-            # Phase 5: Post-inference Idle Tail
+            # Phase 3: Post-inference Idle Tail
             POWER_MONITOR.set_phase("post_idle")
             time.sleep(0.4)
 
-            snn_mean_lat = sum(snn_latencies) / len(snn_latencies)
-            yolo_mean_lat = (sum(yolo_latencies) / len(yolo_latencies)) if yolo_latencies else 0.0
+            snn_mean_lat = (sum(snn_latencies) / len(snn_latencies)) if snn_latencies else 0.0
 
             session_record = POWER_MONITOR.stop_session(
                 phase_run_stats={
@@ -1031,8 +842,8 @@ def _run_benchmark_pipeline(
                         "mean_latency_ms": snn_mean_lat,
                     },
                     "yolo_inference": {
-                        "runs": len(yolo_latencies),
-                        "mean_latency_ms": yolo_mean_lat,
+                        "runs": 0,
+                        "mean_latency_ms": 0.0,
                     },
                 }
             )
@@ -1056,47 +867,15 @@ def _run_benchmark_pipeline(
             )
             raise
 
-    # Assemble complete UI response outside benchmark timing lock
-    _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=False)
-
     snn_phase = summary["phases"]["snn_inference"]
-    yolo_phase = summary["phases"]["yolo_inference"]
-    snn_avg_w = float(snn_phase["avg_watts"])
-    snn_epi_mj = float(snn_phase["energy_per_inference_mj"])
-    yolo_avg_w = float(yolo_phase["avg_watts"]) if yolo_phase["runs"] > 0 else None
-    yolo_epi_mj = float(yolo_phase["energy_per_inference_mj"]) if yolo_phase["runs"] > 0 else None
+    snn_avg_w = float(snn_phase["avg_watts"]) if snn_phase["runs"] > 0 else None
+    snn_epi_mj = float(snn_phase["energy_per_inference_mj"]) if snn_phase["runs"] > 0 else None
     src = str(summary["source"])
     is_est = bool(summary["is_estimated"])
 
+    _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=False)
     out["latency_ms"] = round(float(snn_phase["mean_latency_ms"] or out.get("latency_ms", 0.0)), 1)
-    _attach_telemetry_and_energy(out, snn_avg_w, yolo_avg_w, snn_epi_mj, yolo_epi_mj, src, is_est)
-
-    if yolo_data is None:
-        yolo_data = {
-            "available": False,
-            "conf_threshold": yolo_conf,
-            "boxes_count": 0,
-            "detections": [],
-            "latency_ms": 0.0,
-            "power_w": None,
-            "energy_mj": None,
-            "theoretical_energy_mj": None,
-            "measured_energy_mj": None,
-            "gflops": 8.70,
-            "status": "YOLOv8 MODEL UNAVAILABLE",
-            "result_png": "",
-            "source": src,
-            "is_estimated": is_est,
-        }
-    else:
-        yolo_data["source"] = src
-        yolo_data["is_estimated"] = is_est
-        if yolo_phase["runs"] > 0:
-            yolo_data["latency_ms"] = round(float(yolo_phase["mean_latency_ms"]), 1)
-            yolo_data["power_w"] = round(float(yolo_avg_w), 3) if yolo_avg_w is not None else None
-            yolo_data["measured_energy_mj"] = round(float(yolo_epi_mj), 3) if yolo_epi_mj is not None else None
-
-    out["yolo_benchmark"] = yolo_data
+    _attach_telemetry_and_energy(out, snn_avg_w, None, snn_epi_mj, None, src, is_est)
     out["benchmark_session"] = session_record
     return out
 
@@ -1120,15 +899,14 @@ def detect_sample(sample_id: str):
     if bgr is None:
         return jsonify({"error": "Failed to decode sample image"}), 500
 
-    yolo_conf = request.args.get("yolo_conf", 0.15, type=float)
     env_filter = request.args.get("env", "normal")
     run_bench = str(request.args.get("benchmark", "1")).lower() not in ("0", "false", "no")
 
     try:
         if run_bench:
-            out = _run_benchmark_pipeline(bgr, target["file"], yolo_conf=yolo_conf, env_filter=env_filter)
+            out = _run_benchmark_pipeline(bgr, target["file"], env_filter=env_filter)
         else:
-            out = _process_bgr(bgr, target["file"], yolo_conf=yolo_conf, env_filter=env_filter)
+            out = _process_bgr(bgr, target["file"], env_filter=env_filter)
         out["sample_info"] = target
         return jsonify(sanitize_json(out))
     except Exception as e:
@@ -1155,7 +933,6 @@ def detect_upload():
     if bgr is None:
         return jsonify({"error": "Could not decode image file."}), 400
 
-    yolo_conf = request.form.get("yolo_conf", request.args.get("yolo_conf", 0.15, type=float), type=float)
     env_filter = request.form.get("env_filter", request.form.get("env", request.args.get("env", "normal")))
     is_live = str(request.form.get("is_live", request.args.get("is_live", "0"))).lower() in ("1", "true")
     stream_quality = str(request.form.get("stream_quality", request.args.get("stream_quality", "high")))
@@ -1166,7 +943,6 @@ def detect_upload():
             out = _run_benchmark_pipeline(
                 bgr,
                 os.path.basename(upload.filename),
-                yolo_conf=yolo_conf,
                 env_filter=env_filter,
                 stream_quality=stream_quality,
             )
@@ -1174,7 +950,6 @@ def detect_upload():
             out = _process_bgr(
                 bgr,
                 os.path.basename(upload.filename),
-                yolo_conf=yolo_conf,
                 env_filter=env_filter,
                 is_live=is_live,
                 stream_quality=stream_quality,
@@ -1193,39 +968,10 @@ def env_reeval():
 
     req_data = request.get_json(silent=True) or {}
     env_filter = req_data.get("env") or req_data.get("filter") or "normal"
-    yolo_conf = float(req_data.get("yolo_conf", 0.15))
 
     try:
-        out = _process_bgr(RAW_UNFILTERED_BGR.copy(), "active_frame", yolo_conf=yolo_conf, env_filter=env_filter)
+        out = _process_bgr(RAW_UNFILTERED_BGR.copy(), "active_frame", env_filter=env_filter)
         return jsonify(sanitize_json(out))
-    except Exception as e:
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
-
-
-@app.post("/api/yolo_reeval")
-def yolo_reeval():
-    global LAST_BGR
-    if LAST_BGR is None:
-        return jsonify({"error": "No image loaded in memory for re-evaluation"}), 400
-    if YOLO_MODEL is None:
-        return jsonify({"error": "YOLO model not loaded"}), 503
-
-    req_data = request.get_json(silent=True) or {}
-    conf = float(req_data.get("conf", 0.15))
-    conf = max(0.01, min(0.95, conf))
-
-    try:
-        live_snap = POWER_MONITOR.read_live()
-        yolo_data = _run_yolo_single(
-            LAST_BGR,
-            conf,
-            float(live_snap["watts"]),
-            None,
-            str(live_snap["source"]),
-            bool(live_snap["is_estimated"]),
-        )
-        return jsonify(sanitize_json(yolo_data))
     except Exception as e:
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
@@ -1407,7 +1153,6 @@ def _get_rs_pipeline():
 def detect_realsense():
     try:
         body = request.get_json(silent=True) or {}
-        yolo_conf = float(body.get("yolo_conf", request.args.get("yolo_conf", 0.15)))
         env_filter = str(body.get("env_filter", request.args.get("env", "normal")))
         is_live = bool(body.get("is_live", True))
         stream_quality = str(body.get("stream_quality", request.args.get("stream_quality", "high")))
@@ -1424,7 +1169,13 @@ def detect_realsense():
             if not color_frame:
                 return jsonify({"error": "No color frame received from RealSense camera"}), 400
             bgr = np.asanyarray(color_frame.get_data()).copy()
-        out = _process_bgr(bgr, "RealSense D435i Live", yolo_conf=yolo_conf, env_filter=env_filter, is_live=is_live, stream_quality=stream_quality)
+        out = _process_bgr(
+            bgr,
+            "RealSense D435i Live",
+            env_filter=env_filter,
+            is_live=is_live,
+            stream_quality=stream_quality,
+        )
         # In live mode: return only essential images, with saliency and camo mask referencing result_png
         out["saliency_png"] = out["result_png"]
         out["camo_mask_png"] = out["result_png"]

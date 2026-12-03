@@ -25,17 +25,11 @@
         </div>
       </div>
 
-      <!-- View Mode Dropdown Selector -->
-      <div class="mode-selector-wrap">
-        <label for="modeSelect" class="mode-selector-label">MODE:</label>
-        <select id="modeSelect" class="mode-dropdown">
-          <option value="view-recon" selected>Reconnaissance (Raw vs SNN)</option>
-          <option value="view-compare">SNN vs YOLOv8 Benchmark</option>
-        </select>
-      </div>
-
       <!-- Navigation Tabs -->
       <nav class="nav-tabs" id="navTabs">
+        <button class="nav-tab active" data-view="view-recon">
+          <span class="tab-label">SNN Reconnaissance</span>
+        </button>
         <button class="nav-tab" data-view="view-spikes">
           <span class="tab-label">SNN Neuromorphic Core</span>
         </button>
@@ -111,7 +105,6 @@
           <div class="live-strip-metrics">
             <span class="strip-metric">RAIL: <strong id="miniLiveWatts">-- W</strong></span>
             <span class="strip-metric">SNN AVG: <strong class="text-emerald" id="miniSnnAvgW">-- W</strong></span>
-            <span class="strip-metric">YOLO AVG: <strong class="text-crimson" id="miniYoloAvgW">-- W</strong></span>
             <button class="btn btn-sm btn-secondary" id="btnMiniToPower" type="button">Full Profiler &amp; History →</button>
             <button class="btn btn-sm btn-secondary" id="btnToggleMiniChart" type="button" title="Collapse or expand live waveform">Hide</button>
           </div>
@@ -175,7 +168,7 @@
           <div class="feed-card">
             <div class="card-header">
               <div class="card-title">
-                <span class="dot-indicator tactical"></span> SNN TACTICAL DETECTION
+                <span class="dot-indicator tactical"></span> <span id="reconDetTitle">SNN TACTICAL DETECTION</span>
                 <span class="hud-pill pill-pwr" id="snnCardPowerPill" style="display: none;"><span id="snnCardPower">-- W</span></span>
               </div>
               <!-- Tactical False-Color Overlay Selector -->
@@ -235,14 +228,11 @@
           </div>
 
           <div class="telemetry-box action-box">
-            <button class="btn btn-accent" id="btnGoCompare" type="button">
-              Compare vs YOLOv8 →
-            </button>
-            <button class="btn btn-secondary" id="btnGoSpikes" type="button">
+            <button class="btn btn-accent" id="btnGoSpikes" type="button">
               Inspect Spikes in Core →
             </button>
             <button class="btn btn-secondary" id="btnGoPower" type="button">
-              Power Profile →
+              SNN Power Profile →
             </button>
           </div>
         </div>
@@ -654,7 +644,7 @@
             <div class="card-header">
               <div>
                 <div class="card-title">
-                  <span class="dot-indicator tactical"></span> DUAL LIVE TIME-SERIES ANALYZER: SNN vs YOLOV8-NANO
+                  <span class="dot-indicator tactical"></span> LIVE SNN TIME-SERIES ANALYZER (EDGE TELEMETRY)
                 </div>
                 <div class="card-meta" id="mainChartMeta">Live WebSocket Telemetry — Continuous 150ms Hardware Sampling</div>
               </div>
@@ -679,8 +669,7 @@
                   <div class="chart-col-head">
                     <span class="chart-col-title">1. CONTINUOUS POWER DRAW (WATTS)</span>
                     <span class="legend-inline">
-                      <span class="legend-chip"><span class="legend-line emerald"></span> SNN</span>
-                      <span class="legend-chip"><span class="legend-line crimson"></span> YOLOv8</span>
+                      <span class="legend-chip"><span class="legend-line emerald"></span> NeuroCamo SNN</span>
                     </span>
                   </div>
                   <div class="chart-box">
@@ -694,16 +683,6 @@
                       <div class="stat-sub">Peak: <span id="liveSnnPeakVal">-- W</span> | <span id="liveSnnEnergyVal">-- mJ</span></div>
                     </div>
                     <div class="stat-pill">
-                      <div class="stat-val text-crimson" id="liveYoloPwrVal">-- W</div>
-                      <div class="stat-lbl">YOLOv8 Avg Power</div>
-                      <div class="stat-sub">Peak: <span id="liveYoloPeakVal">-- W</span> | <span id="liveYoloEnergyVal">-- mJ</span></div>
-                    </div>
-                    <div class="stat-pill">
-                      <div class="stat-val text-cyan" id="livePwrRatioVal">--×</div>
-                      <div class="stat-lbl">Power Ratio (YOLO / SNN)</div>
-                      <div class="stat-sub"><span id="livePwrAdv">Awaiting trace</span> · <span id="liveEnergySavingsVal">--% energy saved</span></div>
-                    </div>
-                    <div class="stat-pill">
                       <div class="stat-val" id="liveRailNowVal">-- W</div>
                       <div class="stat-lbl">Instant Hardware Rail</div>
                       <div class="stat-sub" id="liveCpuGpuVal">CPU: --% | GPU: --%</div>
@@ -715,7 +694,6 @@
                 <section class="chart-col">
                   <div class="chart-col-head">
                     <span class="chart-col-title">2. REAL-TIME EDGE LATENCY &amp; FPS</span>
-                    <span class="subcard-badge text-cyan" id="liveLatAdv">--× Speedup</span>
                   </div>
                   <div class="chart-box">
                     <canvas id="latencyCanvas" width="720" height="260"></canvas>
@@ -727,25 +705,15 @@
                       <div class="stat-sub" id="liveSnnFpsSub">Throughput: -- FPS</div>
                     </div>
                     <div class="stat-pill">
-                      <div class="stat-val text-crimson" id="liveYoloLatencyVal">-- ms</div>
-                      <div class="stat-lbl">YOLOv8 Mean Latency</div>
-                      <div class="stat-sub" id="liveYoloFpsSub">8.70 GFLOPs dense pass</div>
-                    </div>
-                    <div class="stat-pill">
-                      <div class="stat-val text-cyan" id="liveLatRatioVal">--×</div>
-                      <div class="stat-lbl">Real-time Speedup</div>
-                      <div class="stat-sub">Session-averaged ratio</div>
-                    </div>
-                    <div class="stat-pill">
                       <div class="stat-val" id="liveThroughputAdvVal">-- FPS</div>
                       <div class="stat-lbl">Edge Throughput Rate</div>
-                      <div class="stat-sub" id="liveThroughputDeltaSub">SNN vs YOLO Delta</div>
+                      <div class="stat-sub">Pure SNN Edge Pipeline</div>
                     </div>
                   </div>
                 </section>
               </div>
               <div class="card-note">
-                Green: NeuroCamo SNN power during its inference window · Red: YOLOv8-Nano on the identical image · Slate dashed: baseline / cooldown intervals.
+                Green: NeuroCamo SNN hardware power during its inference window · Slate dashed: idle baseline intervals.
               </div>
             </div>
           </div>
@@ -936,6 +904,6 @@
       src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
       onerror="window.__echartsCdnFailed = true;"
     ></script>
-    <script src="app.js?v=15.2"></script>
+    <script src="app.js?v=15.4"></script>
   </body>
 </html>
