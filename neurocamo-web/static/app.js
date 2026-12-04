@@ -3071,6 +3071,153 @@ function updateBatteryAutonomy(mah) {
 // ── Live GPS (u-blox NEO-6M UART) & LoRa (ESP32 Ra-02 433 MHz) Controller ────
 (function initGpsLoraTelemetry() {
   let lastMapKey = "";
+  let mapLayerMode = "clean"; // "clean" | "satellite"
+  let mapZoom = 17;
+  let lastLat = null;
+  let lastLon = null;
+
+  function ensureTileMapUI() {
+    const wrap = document.getElementById("gpsMapWrap");
+    if (!wrap) return null;
+    if (!document.getElementById("gpsTileMapStyle")) {
+      const st = document.createElement("style");
+      st.id = "gpsTileMapStyle";
+      st.textContent = `
+        @keyframes gpsPulseRing {
+          0% { transform: translate(-50%, -50%) scale(0.5); opacity: 0.9; }
+          100% { transform: translate(-50%, -50%) scale(1.9); opacity: 0; }
+        }
+        #gpsTileMap {
+          position: absolute; inset: 0; z-index: 2; overflow: hidden;
+          background: #0b0d11; display: none; user-select: none;
+        }
+        #gpsTileLayer { position: absolute; inset: 0; pointer-events: none; }
+        .gps-tile-img { position: absolute; width: 256px; height: 256px; image-rendering: auto; }
+        .gps-marker-wrap {
+          position: absolute; left: 50%; top: 50%; z-index: 4; pointer-events: none;
+        }
+        .gps-marker-ring {
+          position: absolute; left: 0; top: 0; width: 34px; height: 34px; border-radius: 50%;
+          border: 2px solid #00c896; background: rgba(0, 200, 150, 0.18);
+          animation: gpsPulseRing 1.8s ease-out infinite;
+        }
+        .gps-marker-dot {
+          position: absolute; left: 0; top: 0; width: 16px; height: 16px; border-radius: 50%;
+          transform: translate(-50%, -50%);
+          background: #00c896; border: 3px solid #0b0d11;
+        }
+        .gps-map-controls {
+          position: absolute; top: 8px; left: 8px; z-index: 6;
+          display: flex; gap: 4px; align-items: center;
+        }
+        .gps-map-btn {
+          background: rgba(17, 20, 27, 0.9); border: 1px solid #333b4a; color: #edf1f7;
+          font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
+        }
+        .gps-map-btn:hover { background: #1a1f2b; }
+        .gps-map-attrib {
+          position: absolute; right: 6px; bottom: 4px; z-index: 6;
+          background: rgba(11, 13, 17, 0.78); color: #9aa5b8; font-size: 10px;
+          padding: 2px 6px; border-radius: 3px; pointer-events: none;
+        }
+      `;
+      document.head.appendChild(st);
+    }
+
+    let box = document.getElementById("gpsTileMap");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "gpsTileMap";
+      box.innerHTML = `
+        <div id="gpsTileLayer"></div>
+        <div class="gps-marker-wrap">
+          <div class="gps-marker-ring"></div>
+          <div class="gps-marker-dot"></div>
+        </div>
+        <div class="gps-map-controls">
+          <button type="button" class="gps-map-btn" id="btnMapLayerToggle">Clean / Satellite: Clean</button>
+          <button type="button" class="gps-map-btn" id="btnMapZoomIn" title="Zoom in">+</button>
+          <button type="button" class="gps-map-btn" id="btnMapZoomOut" title="Zoom out">−</button>
+        </div>
+        <div class="gps-map-attrib" id="gpsMapAttrib">© OpenStreetMap contributors © CARTO</div>
+      `;
+      wrap.appendChild(box);
+
+      document.getElementById("btnMapLayerToggle").addEventListener("click", () => {
+        mapLayerMode = mapLayerMode === "clean" ? "satellite" : "clean";
+        document.getElementById("btnMapLayerToggle").textContent =
+          mapLayerMode === "clean" ? "Clean / Satellite: Clean" : "Clean / Satellite: Satellite";
+        if (lastLat != null && lastLon != null) renderTiles(lastLat, lastLon);
+      });
+      document.getElementById("btnMapZoomIn").addEventListener("click", () => {
+        mapZoom = Math.min(19, mapZoom + 1);
+        if (lastLat != null && lastLon != null) renderTiles(lastLat, lastLon);
+      });
+      document.getElementById("btnMapZoomOut").addEventListener("click", () => {
+        mapZoom = Math.max(3, mapZoom - 1);
+        if (lastLat != null && lastLon != null) renderTiles(lastLat, lastLon);
+      });
+    }
+    return box;
+  }
+
+  function renderTiles(lat, lon) {
+    const wrap = document.getElementById("gpsMapWrap");
+    const box = ensureTileMapUI();
+    const layer = document.getElementById("gpsTileLayer");
+    const attrib = document.getElementById("gpsMapAttrib");
+    if (!wrap || !box || !layer) return;
+
+    const z = Math.min(19, Math.max(3, mapZoom));
+    const n = Math.pow(2, z);
+    const xExact = ((lon + 180) / 360) * n;
+    const latRad = (lat * Math.PI) / 180;
+    const yExact =
+      ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+
+    const tileSize = 256;
+    const centerTileX = Math.floor(xExact);
+    const centerTileY = Math.floor(yExact);
+    const offsetX = (xExact - centerTileX) * tileSize;
+    const offsetY = (yExact - centerTileY) * tileSize;
+    const viewW = wrap.clientWidth || 560;
+    const viewH = wrap.clientHeight || 320;
+    const originX = viewW / 2 - offsetX;
+    const originY = viewH / 2 - offsetY;
+
+    const cols = Math.ceil(viewW / tileSize / 2) + 1;
+    const rows = Math.ceil(viewH / tileSize / 2) + 1;
+    const subs = ["a", "b", "c", "d"];
+    const frag = document.createDocumentFragment();
+
+    for (let dx = -cols; dx <= cols; dx++) {
+      for (let dy = -rows; dy <= rows; dy++) {
+        const tx = ((centerTileX + dx) % n + n) % n;
+        const ty = centerTileY + dy;
+        if (ty < 0 || ty >= n) continue;
+        const img = document.createElement("img");
+        img.className = "gps-tile-img";
+        img.style.left = `${Math.round(originX + dx * tileSize)}px`;
+        img.style.top = `${Math.round(originY + dy * tileSize)}px`;
+        if (mapLayerMode === "satellite") {
+          img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
+        } else {
+          const s = subs[(tx + ty) % subs.length];
+          const r = window.devicePixelRatio > 1 ? "@2x" : "";
+          img.src = `https://${s}.basemaps.cartocdn.com/dark_all/${z}/${tx}/${ty}${r}.png`;
+        }
+        frag.appendChild(img);
+      }
+    }
+    layer.innerHTML = "";
+    layer.appendChild(frag);
+    if (attrib) {
+      attrib.textContent =
+        mapLayerMode === "satellite"
+          ? "Tiles © Esri"
+          : "© OpenStreetMap contributors © CARTO";
+    }
+  }
 
   function renderGpsLora(data) {
     if (!data) return;
@@ -3112,17 +3259,28 @@ function updateBatteryAutonomy(mah) {
     const mapFrame = document.getElementById("gpsMapFrame");
     const mapPh = document.getElementById("gpsMapPlaceholder");
     const mapsLink = document.getElementById("gpsMapsLink");
+    const tileMap = ensureTileMapUI();
 
     if (gps.fix && gps.lat != null && gps.lon != null) {
       const lat = Number(gps.lat);
       const lon = Number(gps.lon);
-      const key = `${lat.toFixed(5)},${lon.toFixed(5)}`;
-      if (mapFrame && key !== lastMapKey) {
-        lastMapKey = key;
-        const d = 0.004;
-        mapFrame.src = `https://www.openstreetmap.org/export/embed.html?bbox=${lon - d},${lat - d},${lon + d},${lat + d}&layer=mapnik&marker=${lat},${lon}`;
+      lastLat = lat;
+      lastLon = lon;
+      const key = `${lat.toFixed(5)},${lon.toFixed(5)},${mapLayerMode},${mapZoom}`;
+      if (mapFrame) {
+        mapFrame.style.display = "block";
+        mapFrame.style.visibility = "hidden";
+        mapFrame.style.position = "absolute";
+        mapFrame.style.width = "0";
+        mapFrame.style.height = "0";
       }
-      if (mapFrame) mapFrame.style.display = "block";
+      if (tileMap) {
+        tileMap.style.display = "block";
+        if (key !== lastMapKey) {
+          lastMapKey = key;
+          requestAnimationFrame(() => renderTiles(lat, lon));
+        }
+      }
       if (mapPh) mapPh.style.display = "none";
       if (mapsLink) {
         mapsLink.href = `https://www.google.com/maps?q=${lat},${lon}`;
@@ -3130,6 +3288,7 @@ function updateBatteryAutonomy(mah) {
       }
     } else {
       if (mapFrame) mapFrame.style.display = "none";
+      if (tileMap) tileMap.style.display = "none";
       if (mapPh) mapPh.style.display = "flex";
       if (mapsLink) mapsLink.style.display = "none";
     }
