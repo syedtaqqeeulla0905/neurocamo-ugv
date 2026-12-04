@@ -3093,6 +3093,7 @@ function updateBatteryAutonomy(mah) {
         }
         #gpsTileLayer { position: absolute; inset: 0; pointer-events: none; }
         .gps-tile-img { position: absolute; width: 256px; height: 256px; image-rendering: auto; }
+        .gps-tile-img.osm-dark { filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) grayscale(45%); }
         .gps-marker-wrap {
           position: absolute; left: 50%; top: 50%; z-index: 4; pointer-events: none;
         }
@@ -3213,10 +3214,8 @@ function updateBatteryAutonomy(mah) {
         if (mapLayerMode === "satellite") {
           img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
         } else {
-          const s = subs[(tx + ty) % subs.length];
-          const apiKey = localStorage.getItem("neurocamo_carto_key") || "cb1_5ku3_1_3c0680a19324b0c10f8a04de";
-          const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : "";
-          img.src = `https://${s}.basemaps.cartocdn.com/dark_all/${z}/${tx}/${ty}.png${qs}`;
+          img.className = "gps-tile-img osm-dark";
+          img.src = `https://tile.openstreetmap.org/${z}/${ty}/${tx}.png`;
         }
         frag.appendChild(img);
       }
@@ -3227,7 +3226,7 @@ function updateBatteryAutonomy(mah) {
       attrib.textContent =
         mapLayerMode === "satellite"
           ? "Tiles © Esri"
-          : "© OpenStreetMap contributors © CARTO";
+          : "© OpenStreetMap contributors";
     }
   }
 
