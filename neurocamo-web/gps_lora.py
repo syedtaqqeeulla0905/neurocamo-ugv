@@ -90,6 +90,8 @@ class GPSLoRaManager:
             "last_nmea_at": None,
             "status_text": "SEARCHING UART (/dev/ttyTHS0)",
             "is_simulated": False,
+            "is_replay": False,
+            "replay_file": None,
         }
 
         self._lora: dict = {
@@ -116,6 +118,8 @@ class GPSLoRaManager:
         self._last_lora_pkt: str = ""
         self._autotrack_cmd: str = "s"
         self._last_autotrack_step_mono: float = 0.0
+        self._replay_stop = threading.Event()
+        self._replay_thread: threading.Thread | None = None
         self._rover: dict = {
             "autotrack": False,
             "motor_connected": False,
@@ -144,10 +148,32 @@ class GPSLoRaManager:
             return [p for p in cands if os.path.exists(p)]
         return []
 
-    def _parse_nmea_line(self, line: str) -> None:
+    @staticmethod
+    def _nmea_utc_seconds(line: str) -> float | None:
+        parts = line.strip().split(",")
+        if len(parts) < 2:
+            return None
+        tag = parts[0].upper()
+        if tag not in ("$GPGGA", "$GNGGA", "$GPRMC", "$GNRMC"):
+            return None
+        t = parts[1].strip()
+        if len(t) < 6:
+            return None
+        try:
+            hh = int(t[0:2])
+            mm = int(t[2:4])
+            ss = float(t[4:])
+            return hh * 3600.0 + mm * 60.0 + ss
+        except Exception:
+            return None
+
+    def _parse_nmea_line(self, line: str, from_replay: bool = False) -> None:
         line = line.strip()
         if not line.startswith("$"):
             return
+        with self._lock:
+            if not from_replay and (self._gps.get("is_replay") or self._gps.get("is_simulated")):
+                return
         if "*" in line:
             line = line.split("*", 1)[0]
         parts = line.split(",")
@@ -171,11 +197,18 @@ class GPSLoRaManager:
                     self._gps["lon"] = lon
                     self._gps["alt_m"] = round(alt, 1) if alt is not None else self._gps["alt_m"]
                     self._gps["is_simulated"] = False
-                    self._gps["status_text"] = f"3D FIX LOCKED ({sats} SATS)"
+                    if from_replay:
+                        self._gps["is_replay"] = True
+                        self._gps["status_text"] = f"REPLAY OF RECORDED GPS LOG ({sats} SATS)"
+                    else:
+                        self._gps["status_text"] = f"3D FIX LOCKED ({sats} SATS)"
                 else:
-                    if not self._gps["is_simulated"]:
+                    if not self._gps["is_simulated"] and not from_replay:
                         self._gps["fix"] = False
                         self._gps["status_text"] = f"ACQUIRING SATELLITES ({sats} SATS)"
+                    elif from_replay:
+                        self._gps["is_replay"] = True
+                        self._gps["status_text"] = f"REPLAY OF RECORDED GPS LOG ({sats} SATS)"
 
         elif tag in ("$GPRMC", "$GNRMC") and len(parts) >= 8:
             valid = parts[2].upper() == "A"
@@ -190,7 +223,79 @@ class GPSLoRaManager:
                     self._gps["lon"] = lon
                     self._gps["speed_kmh"] = round(knots * 1.852, 1)
                     self._gps["is_simulated"] = False
-                    self._gps["status_text"] = f"GPS LOCKED ({self._gps['sats']} SATS)"
+                    if from_replay:
+                        self._gps["is_replay"] = True
+                        self._gps["status_text"] = f"REPLAY OF RECORDED GPS LOG ({self._gps['sats']} SATS)"
+                    else:
+                        self._gps["status_text"] = f"GPS LOCKED ({self._gps['sats']} SATS)"
+
+    def start_replay(self, path: str, speed: float = 1.0, loop: bool = True) -> dict:
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"NMEA file not found: {path}")
+        self.stop_replay()
+        speed_val = max(0.25, min(10.0, float(speed)))
+        self._replay_stop.clear()
+        with self._lock:
+            self._gps["is_replay"] = True
+            self._gps["is_simulated"] = False
+            self._gps["replay_file"] = os.path.basename(path)
+            self._gps["status_text"] = f"REPLAY OF RECORDED GPS LOG ({self._gps['sats']} SATS)"
+
+        def _replay_worker() -> None:
+            try:
+                while not self._stop.is_set() and not self._replay_stop.is_set():
+                    prev_utc: float | None = None
+                    with open(path, "r", encoding="ascii", errors="ignore") as f:
+                        for raw_line in f:
+                            if self._stop.is_set() or self._replay_stop.is_set():
+                                break
+                            line = raw_line.strip()
+                            if not line.startswith("$"):
+                                continue
+                            utc_s = self._nmea_utc_seconds(line)
+                            if utc_s is not None and prev_utc is not None:
+                                dt = utc_s - prev_utc
+                                if dt < 0:
+                                    dt += 86400.0
+                                delay = min(5.0, dt / speed_val) if dt > 0 else 0.02
+                            elif utc_s is not None:
+                                delay = 0.02
+                            else:
+                                delay = 0.1 / speed_val
+                            if utc_s is not None:
+                                prev_utc = utc_s
+                            if delay > 0 and self._replay_stop.wait(timeout=delay):
+                                break
+                            self._parse_nmea_line(line, from_replay=True)
+                    if not loop:
+                        break
+            finally:
+                with self._lock:
+                    self._gps["is_replay"] = False
+                    self._gps["replay_file"] = None
+                    if not self._gps["connected"] and not self._gps["is_simulated"]:
+                        self._gps["fix"] = False
+                        self._gps["status_text"] = "NO UART GPS PORT DETECTED"
+
+        self._replay_thread = threading.Thread(target=_replay_worker, daemon=True, name="gps-nmea-replay")
+        self._replay_thread.start()
+        return self.snapshot()
+
+    def stop_replay(self) -> dict:
+        self._replay_stop.set()
+        t = self._replay_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.0)
+        self._replay_thread = None
+        with self._lock:
+            self._gps["is_replay"] = False
+            self._gps["replay_file"] = None
+            if not self._gps["connected"] and not self._gps["is_simulated"]:
+                self._gps["fix"] = False
+                self._gps["status_text"] = "NO UART GPS PORT DETECTED"
+            elif self._gps["connected"] and not self._gps["is_simulated"]:
+                self._gps["status_text"] = f"CONNECTED ({self._gps['port']}) — WAITING FOR FIX"
+        return self.snapshot()
 
     def _gps_loop(self) -> None:
         while not self._stop.is_set():
@@ -440,6 +545,7 @@ class GPSLoRaManager:
 
     def set_manual_fix(self, lat: float, lon: float, sats: int = 8) -> dict:
         """Indoor lab demo override when NEO-6M cannot see open sky."""
+        self.stop_replay()
         with self._lock:
             self._gps["fix"] = True
             self._gps["lat"] = round(float(lat), 6)

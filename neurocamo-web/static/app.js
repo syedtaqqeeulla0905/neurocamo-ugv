@@ -3230,11 +3230,20 @@ function updateBatteryAutonomy(mah) {
       gpsBadge.textContent = gps.fix ? `GPS: ${gps.status_text || "LOCKED"}` : `GPS: ${gps.status_text || "NO FIX"}`;
       gpsBadge.className = `phase-badge ${gps.fix ? "snn" : "idle"}`;
     }
-    const isSim = Boolean(gps.fix && gps.is_simulated);
+    const isSim = Boolean(gps.fix && gps.is_simulated && !gps.is_replay);
+    const isReplay = Boolean(gps.is_replay);
     const simBadge = document.getElementById("gpsSimBadge");
     if (simBadge) simBadge.style.display = isSim ? "inline-flex" : "none";
     const mapSimBadge = document.getElementById("gpsMapSimBadge");
     if (mapSimBadge) mapSimBadge.style.display = isSim ? "inline-flex" : "none";
+    const replayBadge = document.getElementById("gpsReplayBadge");
+    if (replayBadge) replayBadge.style.display = isReplay ? "inline-flex" : "none";
+    const mapReplayBadge = document.getElementById("gpsMapReplayBadge");
+    if (mapReplayBadge) mapReplayBadge.style.display = isReplay ? "inline-flex" : "none";
+    const btnReplay = document.getElementById("btnReplayGps");
+    if (btnReplay) {
+      btnReplay.textContent = isReplay ? "Stop Replay" : "Replay GPS Log";
+    }
 
     const loraBadge = document.getElementById("loraLinkBadge");
     if (loraBadge) {
@@ -3390,6 +3399,24 @@ function updateBatteryAutonomy(mah) {
           }
         } catch (err) {
           console.warn("LoRa manual TX error:", err);
+        }
+      });
+    }
+
+    const btnReplay = document.getElementById("btnReplayGps");
+    if (btnReplay) {
+      btnReplay.addEventListener("click", async () => {
+        const stopping = btnReplay.textContent.toLowerCase().includes("stop");
+        try {
+          const url = stopping ? "/api/gps/replay/stop" : "/api/gps/replay/start";
+          const r = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stopping ? "{}" : JSON.stringify({ speed: 1.0, loop: true }),
+          });
+          if (r.ok) renderGpsLora(await r.json());
+        } catch (err) {
+          console.warn("GPS replay toggle error:", err);
         }
       });
     }

@@ -954,6 +954,26 @@ def api_gps_manual():
     return jsonify(sanitize_json(GPS_LORA.set_manual_fix(lat, lon, sats)))
 
 
+@app.post("/api/gps/replay/start")
+def api_gps_replay_start():
+    default_nmea = os.path.join(HERE, "sample_gps_track.nmea")
+    body = request.get_json(silent=True) or {}
+    path = str(body.get("path") or default_nmea)
+    speed = float(body.get("speed", 1.0))
+    loop = bool(body.get("loop", True))
+    if not os.path.isabs(path):
+        path = os.path.join(HERE, path)
+    try:
+        return jsonify(sanitize_json(GPS_LORA.start_replay(path, speed=speed, loop=loop)))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.post("/api/gps/replay/stop")
+def api_gps_replay_stop():
+    return jsonify(sanitize_json(GPS_LORA.stop_replay()))
+
+
 @app.post("/api/rover/cmd")
 def api_rover_cmd():
     body = request.get_json(silent=True) or {}

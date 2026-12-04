@@ -245,7 +245,9 @@
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <span class="phase-badge idle" id="gpsFixBadge">GPS: SEARCHING</span>
               <span class="phase-badge idle" id="gpsSimBadge" style="display: none;">SIMULATED</span>
+              <span class="phase-badge idle" id="gpsReplayBadge" style="display: none;">REPLAY</span>
               <span class="phase-badge idle" id="loraLinkBadge">LoRa: SEARCHING</span>
+              <button class="btn btn-sm btn-secondary" id="btnReplayGps" type="button" title="Replay recorded outdoor NMEA GPS track">Replay GPS Log</button>
               <button class="btn btn-sm btn-secondary" id="btnIndoorGps" type="button" title="Set demo GPS fix if indoors without sky view">Set Indoor Fix</button>
               <button class="btn btn-sm btn-accent" id="btnSendLora" type="button" title="Transmit current GPS + SNN verdict over Ra-02 LoRa">Transmit LoRa Alert</button>
             </div>
@@ -273,6 +275,7 @@
               </div>
               <div id="gpsMapWrap" class="gps-no-fix" style="position: relative; height: 320px; border-radius: 6px; overflow: hidden; border: 1px solid #242a36; background: #06090e;">
                 <span class="phase-badge idle" id="gpsMapSimBadge" style="display: none; position: absolute; top: 8px; right: 8px; z-index: 5;">SIMULATED</span>
+                <span class="phase-badge idle" id="gpsMapReplayBadge" style="display: none; position: absolute; top: 8px; right: 8px; z-index: 5;">REPLAY</span>
                 <iframe id="gpsMapFrame" title="Live Rover GPS Map" style="width: 100%; height: 100%; border: 0; display: none;" loading="lazy"></iframe>
                 <div id="gpsMapPlaceholder" style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #9aa5b8; font-size: 12px; gap: 6px; padding: 12px; text-align: center;">
                   <span style="font-weight: 600;">No GPS fix</span>
