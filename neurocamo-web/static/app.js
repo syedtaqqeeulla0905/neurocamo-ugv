@@ -3202,9 +3202,7 @@ function updateBatteryAutonomy(mah) {
         if (mapLayerMode === "satellite") {
           img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
         } else {
-          const s = subs[(tx + ty) % subs.length];
-          const r = window.devicePixelRatio > 1 ? "@2x" : "";
-          img.src = `https://${s}.basemaps.cartocdn.com/dark_all/${z}/${tx}/${ty}${r}.png`;
+          img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${ty}/${tx}`;
         }
         frag.appendChild(img);
       }
@@ -3212,10 +3210,7 @@ function updateBatteryAutonomy(mah) {
     layer.innerHTML = "";
     layer.appendChild(frag);
     if (attrib) {
-      attrib.textContent =
-        mapLayerMode === "satellite"
-          ? "Tiles © Esri"
-          : "© OpenStreetMap contributors © CARTO";
+      attrib.textContent = "Tiles © Esri";
     }
   }
 
