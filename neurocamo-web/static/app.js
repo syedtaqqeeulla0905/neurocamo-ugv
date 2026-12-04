@@ -3159,8 +3159,8 @@ function updateBatteryAutonomy(mah) {
         if (lastLat != null && lastLon != null) renderTiles(lastLat, lastLon);
       });
       document.getElementById("btnCartoKey").addEventListener("click", () => {
-        const cur = localStorage.getItem("neurocamo_carto_key") || "";
-        const val = prompt("Enter CARTO API key (leave blank to clear):", cur);
+        const cur = localStorage.getItem("neurocamo_carto_key") || "cb1_5ku3_1_3c0680a19324b0c10f8a04de";
+        const val = prompt("Enter CARTO API key (leave blank to reset to default):", cur);
         if (val === null) return;
         const trimmed = val.trim();
         if (trimmed) localStorage.setItem("neurocamo_carto_key", trimmed);
@@ -3214,7 +3214,7 @@ function updateBatteryAutonomy(mah) {
           img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
         } else {
           const s = subs[(tx + ty) % subs.length];
-          const apiKey = localStorage.getItem("neurocamo_carto_key") || "";
+          const apiKey = localStorage.getItem("neurocamo_carto_key") || "cb1_5ku3_1_3c0680a19324b0c10f8a04de";
           const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : "";
           img.src = `https://${s}.basemaps.cartocdn.com/dark_all/${z}/${tx}/${ty}.png${qs}`;
         }
