@@ -3138,6 +3138,7 @@ function updateBatteryAutonomy(mah) {
           <button type="button" class="gps-map-btn" id="btnMapLayerToggle">Clean / Satellite: Clean</button>
           <button type="button" class="gps-map-btn" id="btnMapZoomIn" title="Zoom in">+</button>
           <button type="button" class="gps-map-btn" id="btnMapZoomOut" title="Zoom out">−</button>
+          <button type="button" class="gps-map-btn" id="btnCartoKey" title="Set CARTO API key (saved in browser)">API Key</button>
         </div>
         <div class="gps-map-attrib" id="gpsMapAttrib">© OpenStreetMap contributors © CARTO</div>
       `;
@@ -3155,6 +3156,15 @@ function updateBatteryAutonomy(mah) {
       });
       document.getElementById("btnMapZoomOut").addEventListener("click", () => {
         mapZoom = Math.max(3, mapZoom - 1);
+        if (lastLat != null && lastLon != null) renderTiles(lastLat, lastLon);
+      });
+      document.getElementById("btnCartoKey").addEventListener("click", () => {
+        const cur = localStorage.getItem("neurocamo_carto_key") || "";
+        const val = prompt("Enter CARTO API key (leave blank to clear):", cur);
+        if (val === null) return;
+        const trimmed = val.trim();
+        if (trimmed) localStorage.setItem("neurocamo_carto_key", trimmed);
+        else localStorage.removeItem("neurocamo_carto_key");
         if (lastLat != null && lastLon != null) renderTiles(lastLat, lastLon);
       });
     }
@@ -3197,12 +3207,16 @@ function updateBatteryAutonomy(mah) {
         if (ty < 0 || ty >= n) continue;
         const img = document.createElement("img");
         img.className = "gps-tile-img";
+        img.referrerPolicy = "no-referrer";
         img.style.left = `${Math.round(originX + dx * tileSize)}px`;
         img.style.top = `${Math.round(originY + dy * tileSize)}px`;
         if (mapLayerMode === "satellite") {
           img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
         } else {
-          img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${ty}/${tx}`;
+          const s = subs[(tx + ty) % subs.length];
+          const apiKey = localStorage.getItem("neurocamo_carto_key") || "";
+          const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : "";
+          img.src = `https://${s}.basemaps.cartocdn.com/dark_all/${z}/${tx}/${ty}.png${qs}`;
         }
         frag.appendChild(img);
       }
@@ -3210,7 +3224,10 @@ function updateBatteryAutonomy(mah) {
     layer.innerHTML = "";
     layer.appendChild(frag);
     if (attrib) {
-      attrib.textContent = "Tiles © Esri";
+      attrib.textContent =
+        mapLayerMode === "satellite"
+          ? "Tiles © Esri"
+          : "© OpenStreetMap contributors © CARTO";
     }
   }
 
