@@ -42,10 +42,12 @@ from models.attention_bridge import (                      # noqa: E402
     NeuroCamoFullModel,
     NeuroCamoDenseModel,
 )
+from onnx_engine import try_init_onnx_runner               # noqa: E402
 
 ckpt_v4 = os.path.join(NEUROCAMO_ROOT, "checkpoints", "best_model_v4.pth")
 ckpt_v3 = os.path.join(NEUROCAMO_ROOT, "checkpoints", "best_model_v3.pth")
 ckpt_v2 = os.path.join(NEUROCAMO_ROOT, "checkpoints", "best_model_v2.pth")
+ONNX_EDGE_PATH = os.path.join(NEUROCAMO_ROOT, "neurocamo_edge.onnx")
 
 
 def _default_checkpoint() -> str:
@@ -58,6 +60,7 @@ def _default_checkpoint() -> str:
 CHECKPOINT_PATH = os.environ.get("NEUROCAMO_CHECKPOINT", _default_checkpoint())
 
 TIMESTEPS = 16
+LIVE_TIMESTEPS = max(4, min(16, int(os.environ.get("NEUROCAMO_LIVE_TIMESTEPS", "16"))))
 INPUT_SIZE = 128
 
 # ── Texture heuristics (unchanged from test_gui.py) ──────────────────────────
@@ -136,7 +139,15 @@ class ModelBundle:
     def __init__(self) -> None:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.encoder = PoissonEncoder(timesteps=TIMESTEPS, gain=1.0).to(self.device)
-        self.encoder_live = PoissonEncoder(timesteps=2, gain=1.0).to(self.device)
+        # Keep full trained timestep count (default 16) in live mode so RealSense/webcam
+        # detections match static-image sensitivity instead of starving neurons at T=2.
+        self.encoder_live = PoissonEncoder(timesteps=LIVE_TIMESTEPS, gain=1.0).to(self.device)
+        self.onnx_runner = try_init_onnx_runner(ONNX_EDGE_PATH)
+        self.engine_name = (
+            self.onnx_runner.engine_label
+            if self.onnx_runner is not None
+            else f"PyTorch ({self.device.type.upper()})"
+        )
 
         ckpt = None
         if os.path.exists(CHECKPOINT_PATH):
@@ -247,7 +258,97 @@ VERDICT_STYLE = {
 }
 
 
-def run_inference(bundle: ModelBundle, bgr: np.ndarray, is_live: bool = False) -> dict:
+def compute_depth_salience(depth_m: np.ndarray | None, bbox_norm: tuple[float, float, float, float]) -> dict | None:
+    """RGB-D Camouflage Breaking (Intel RealSense D435i):
+    Visual camouflage matches 2D color/texture, but cannot hide 3D geometry.
+    Measures foreground depth relief inside the SNN box vs. surrounding background
+    and depth-edge gradient energy to confirm a physical 3D target.
+    """
+    if depth_m is None or depth_m.size == 0:
+        return None
+    h, w = depth_m.shape[:2]
+    xc, yc, bw, bh = bbox_norm
+    x1 = max(0, int((xc - bw / 2.0) * w))
+    x2 = min(w - 1, int((xc + bw / 2.0) * w))
+    y1 = max(0, int((yc - bh / 2.0) * h))
+    y2 = min(h - 1, int((yc + bh / 2.0) * h))
+    if x2 <= x1 + 2 or y2 <= y1 + 2:
+        return None
+
+    valid = (depth_m > 0.15) & (depth_m < 12.0)
+    roi_valid = valid[y1:y2, x1:x2]
+    if int(roi_valid.sum()) < 25:
+        return None
+
+    roi_med = float(np.median(depth_m[y1:y2, x1:x2][roi_valid]))
+
+    # Surrounding ring (background reference)
+    pad_x = max(8, int((x2 - x1) * 0.4))
+    pad_y = max(8, int((y2 - y1) * 0.4))
+    bx1, bx2 = max(0, x1 - pad_x), min(w, x2 + pad_x)
+    by1, by2 = max(0, y1 - pad_y), min(h, y2 + pad_y)
+    ring_mask = valid[by1:by2, bx1:bx2].copy()
+    ring_mask[(y1 - by1):(y2 - by1), (x1 - bx1):(x2 - bx1)] = False
+    if int(ring_mask.sum()) >= 25:
+        bg_med = float(np.median(depth_m[by1:by2, bx1:bx2][ring_mask]))
+        relief_m = max(0.0, bg_med - roi_med)
+    else:
+        bg_med = roi_med
+        relief_m = 0.0
+
+    # Depth discontinuity gradient (breaks flat-texture camouflage)
+    gx = cv2.Sobel(np.where(valid, depth_m, 0.0).astype(np.float32), cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(np.where(valid, depth_m, 0.0).astype(np.float32), cv2.CV_32F, 0, 1, ksize=3)
+    grad = np.sqrt(gx * gx + gy * gy)
+    edge_score = float(np.mean(grad[y1:y2, x1:x2]))
+
+    # Boost up to +0.16 when a real 3D object stands out from background (>= 0.15 m relief)
+    boost = min(0.16, max(0.0, (relief_m - 0.10) * 0.25) + min(0.06, edge_score * 0.12))
+    return {
+        "available": True,
+        "target_range_m": round(roi_med, 2),
+        "bg_range_m": round(bg_med, 2),
+        "depth_relief_m": round(relief_m, 2),
+        "depth_edge_score": round(edge_score, 3),
+        "fusion_boost": round(boost, 4),
+    }
+
+
+# ── Shared Confidence Tier Table (Display Only) ──────────────────────────────
+CONFIDENCE_TIERS = (
+    (0.85, "Target detected"),
+    (0.70, "Probable target"),
+    (0.40, "Possible target"),
+)
+
+
+def _tier_label(conf: float) -> str:
+    pct_norm = float(conf)
+    if pct_norm > 0.85:
+        return CONFIDENCE_TIERS[0][1]
+    if pct_norm >= 0.70:
+        return CONFIDENCE_TIERS[1][1]
+    if pct_norm >= 0.40:
+        return CONFIDENCE_TIERS[2][1]
+    return "No target"
+
+
+def _enhance_live_contrast(bgr: np.ndarray) -> np.ndarray:
+    """Mild LAB CLAHE contrast normalization for live camera feeds (webcam/RealSense)
+    to recover camouflage texture under indoor glare or low-contrast auto-exposure."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+    l_eq = clahe.apply(l_ch)
+    return cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+
+
+def run_inference(
+    bundle: ModelBundle,
+    bgr: np.ndarray,
+    is_live: bool = False,
+    depth_m: np.ndarray | None = None,
+) -> dict:
     """Run the NeuroCamo SNN on one decoded BGR image.
 
     Returns a JSON-serialisable dict plus an 'annotated_rgb' numpy array that
@@ -264,7 +365,8 @@ def run_inference(bundle: ModelBundle, bgr: np.ndarray, is_live: bool = False) -
     # Step 2 — Poisson encode and run the spiking pipeline. The backbone is
     # called explicitly (rather than model(spikes)) so the layer-3 spike train
     # stays available for the spectrogram.
-    resized = cv2.resize(orig_rgb, (INPUT_SIZE, INPUT_SIZE)).astype(np.float32) / 255.0
+    snn_rgb = cv2.cvtColor(_enhance_live_contrast(bgr), cv2.COLOR_BGR2RGB) if is_live else orig_rgb
+    resized = cv2.resize(snn_rgb, (INPUT_SIZE, INPUT_SIZE)).astype(np.float32) / 255.0
     tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(bundle.device)
 
     with torch.inference_mode():
@@ -287,6 +389,11 @@ def run_inference(bundle: ModelBundle, bgr: np.ndarray, is_live: bool = False) -
     spec = None if is_live else spike_spectrogram(spikes_l3)
 
     snn_conf = float(conf_pred[0].item())
+
+    # Optional RGB-D Camouflage Breaking (RealSense D435i aligned depth)
+    depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
+    if depth_fusion is not None and snn_conf >= 0.15:
+        snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
 
     # Step 3 — camouflage scene gate.
     if bundle.dense:
@@ -332,9 +439,9 @@ def run_inference(bundle: ModelBundle, bgr: np.ndarray, is_live: bool = False) -
     font_scale = max(0.5, min(h_orig, w_orig) / 900)
 
     if conf >= 0.25:
-        # Draw bounding box & target badge
+        # Draw bounding box & target badge using shared display tier wording
         cv2.rectangle(result, (x1, y1), (x2, y2), color, thickness)
-        label = f"NEUROCAMO {conf * 100:.1f}%  {verdict}"
+        label = f"NEUROCAMO {conf * 100:.1f}%  {_tier_label(conf)}"
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
         pad = max(4, thickness * 2)
         ty2 = max(th + pad * 2, y1)
@@ -377,6 +484,8 @@ def run_inference(bundle: ModelBundle, bgr: np.ndarray, is_live: bool = False) -
         "bbox_norm": [float(xc), float(yc), float(bw), float(bh)],
         "image_size": [int(w_orig), int(h_orig)],
         "latency_ms": round(latency_ms, 1),
+        "engine": getattr(bundle, "engine_name", "PyTorch"),
+        "depth_fusion": depth_fusion,
         "spectrogram": spec,
         "thresholds": {
             "detected": 0.6,

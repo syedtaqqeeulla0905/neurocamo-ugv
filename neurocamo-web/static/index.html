@@ -9,6 +9,7 @@
       content="Tactical Ground Control Station & Spiking Neural Network Analytics Suite for Edge Camouflage Reconnaissance."
     />
     <link rel="stylesheet" href="styles.css?v=15.4" />
+    <link rel="stylesheet" href="ui-redesign.css?v=1.0" />
   </head>
   <body>
     <!-- Top Application Bar -->
@@ -52,48 +53,46 @@
         <div class="hw-source-pill" id="hwSourceBadge" title="Active Hardware Telemetry Source">
           <span id="hwSourceText">SENSOR: PROBING...</span>
         </div>
-        <button class="btn btn-secondary btn-cam-toggle" id="btnLiveCam" type="button" title="Toggle Live Laptop/Drone Webcam Stream">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polygon points="23 7 16 12 23 17 23 7" />
-            <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-          </svg>
-          <span id="btnLiveCamText">Start Live Cam</span>
-        </button>
-        <button class="btn btn-secondary btn-cam-toggle" id="btnRealSense" type="button" title="Toggle Intel RealSense D435i Live Feed">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z" />
-          </svg>
-          <span id="btnRealSenseText">RealSense Live</span>
-        </button>
-        <button class="btn btn-secondary btn-dossier" id="btnExportDossier" type="button" title="Generate printable Tactical Intelligence Dossier">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-            <polyline points="14 2 14 8 20 8" />
-            <line x1="16" y1="13" x2="8" y2="13" />
-            <line x1="16" y1="17" x2="8" y2="17" />
-            <polyline points="10 9 9 9 8 9" />
-          </svg>
-          Dossier
-        </button>
-        <button class="btn btn-primary" id="btnUploadHeader" type="button">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="17 8 12 3 7 8" />
-            <line x1="12" y1="3" x2="12" y2="15" />
-          </svg>
-          Upload Frame
-        </button>
-            <input type="file" id="fileInput" accept=".jpg,.jpeg,.png,.bmp,.webp" style="display: none;" />
-    <video id="webcamVideo" autoplay playsinline muted style="display: none;"></video>
-    <canvas id="webcamCaptureCanvas" style="display: none;"></canvas>
+        <div class="header-dropdown" id="sourceDropdown">
+          <button class="btn btn-secondary" id="btnSourceMenu" type="button">Source ▾</button>
+          <div class="header-dropdown-menu" id="sourceDropdownMenu">
+            <button class="btn btn-secondary btn-cam-toggle" id="btnLiveCam" type="button" title="Toggle Live Laptop/Drone Webcam Stream">
+              <span id="btnLiveCamText">Start Live Cam</span>
+            </button>
+            <button class="btn btn-secondary btn-cam-toggle" id="btnRealSense" type="button" title="Toggle Intel RealSense D435i Live Feed">
+              <span id="btnRealSenseText">RealSense Live</span>
+            </button>
+            <button class="btn btn-primary" id="btnUploadHeader" type="button">
+              Upload Frame
+            </button>
+          </div>
+        </div>
+        <div class="header-dropdown" id="overflowDropdown">
+          <button class="btn btn-secondary" id="btnOverflowMenu" type="button" title="More actions">⋯</button>
+          <div class="header-dropdown-menu" id="overflowDropdownMenu">
+            <button class="btn btn-secondary btn-dossier" id="btnExportDossier" type="button" title="Generate printable Tactical Intelligence Dossier">
+              Dossier
+            </button>
+          </div>
+        </div>
+        <input type="file" id="fileInput" accept=".jpg,.jpeg,.png,.bmp,.webp" style="display: none;" />
+        <video id="webcamVideo" autoplay playsinline muted style="display: none;"></video>
+        <canvas id="webcamCaptureCanvas" style="display: none;"></canvas>
       </div>
     </header>
 
     <!-- Main Content Area -->
     <main class="app-main">
-      <!-- Live Hardware Power Telemetry Strip (visible across Recon, Compare & Spikes) -->
-      <div class="panel-card live-power-strip" id="livePowerStrip">
+      <!-- Workspace Section Sub-Tabs (CSS show/hide; all panels stay mounted) -->
+      <div class="recon-subtabs" id="reconSubtabs">
+        <button class="recon-subtab active" type="button" data-subtab="detection">Detection</button>
+        <button class="recon-subtab" type="button" data-subtab="power">Power</button>
+        <button class="recon-subtab" type="button" data-subtab="gps">GPS &amp; LoRa</button>
+        <button class="recon-subtab" type="button" data-subtab="rover">Rover Drive</button>
+      </div>
+
+      <!-- Live Hardware Power Telemetry Strip (visible under Power subtab) -->
+      <div class="panel-card live-power-strip subtab-hidden" id="livePowerStrip">
         <div class="card-header live-strip-header">
           <div class="live-strip-title-group">
             <span class="dot-indicator tactical"></span>
@@ -123,17 +122,17 @@
       <!-- ═══════════════════════════════════════════════════════════════ -->
       <section class="view active" id="view-recon">
         <!-- Sample Gallery Bar -->
-        <div class="gallery-section">
-          <div class="section-tag">VERIFIED TEST SAMPLES (ONE-CLICK SNN INFERENCE)</div>
+        <div class="gallery-section" id="detectionSamplesSection">
+          <div class="section-tag">Sample images</div>
           <div class="sample-carousel" id="sampleCarousel">
             <!-- Dynamically populated from /api/samples -->
           </div>
         </div>
 
         <!-- Environmental Stress Testing Strip -->
-        <div class="env-stress-bar">
+        <div class="env-stress-bar" id="detectionStressBar">
           <div class="env-bar-group">
-            <span class="env-bar-label">OPTICAL STRESS FILTER:</span>
+            <span class="env-bar-label">Stress filter:</span>
             <div class="env-chips">
               <button class="env-chip active" data-filter="normal">Normal Optics</button>
               <button class="env-chip" data-filter="dusk">Low Light / Dusk</button>
@@ -141,16 +140,16 @@
               <button class="env-chip" data-filter="noise">Sensor Noise (ISO Grain)</button>
             </div>
           </div>
-          <div class="quality-bar-group"><span class="env-bar-label">STREAM QUALITY:</span><div class="quality-chips" id="qualityChips"><button class="quality-chip" type="button" data-quality="1080p">FHD (1080p)</button><button class="quality-chip active" type="button" data-quality="high">HD (640p)</button><button class="quality-chip" type="button" data-quality="medium">Balanced (480p)</button><button class="quality-chip" type="button" data-quality="fast">Fast (240p)</button></div></div>
+          <div class="quality-bar-group"><span class="env-bar-label">Stream quality:</span><div class="quality-chips" id="qualityChips"><button class="quality-chip" type="button" data-quality="1080p">FHD (1080p)</button><button class="quality-chip active" type="button" data-quality="high">HD (640p)</button><button class="quality-chip" type="button" data-quality="medium">Balanced (480p)</button><button class="quality-chip" type="button" data-quality="fast">Fast (240p)</button></div></div>
         </div>
 
         <!-- Detection Stage -->
-        <div class="recon-stage">
+        <div class="recon-stage" id="detectionStageSection">
           <!-- Left: Optical Input Frame -->
           <div class="feed-card">
             <div class="card-header">
               <div class="card-title">
-                <span class="dot-indicator"></span> RAW OPTICAL FRAME
+                <span class="dot-indicator"></span> Raw frame
               </div>
               <div class="card-meta" id="rawMeta">Select a sample or upload</div>
             </div>
@@ -158,7 +157,7 @@
               <img id="rawImg" class="feed-img" alt="Raw Frame" />
               <div class="frame-placeholder" id="rawPlaceholder">
                 <div class="radar-scan"></div>
-                <div class="placeholder-text">Awaiting Video Frame...</div>
+                <div class="placeholder-text">Awaiting video frame</div>
                 <div class="placeholder-hint">Click a sample above or upload an image</div>
               </div>
             </div>
@@ -168,13 +167,13 @@
           <div class="feed-card">
             <div class="card-header">
               <div class="card-title">
-                <span class="dot-indicator tactical"></span> <span id="reconDetTitle">SNN TACTICAL DETECTION</span>
+                <span class="dot-indicator tactical"></span> <span id="reconDetTitle">Detection</span>
                 <span class="hud-pill pill-pwr" id="snnCardPowerPill" style="display: none;"><span id="snnCardPower">-- W</span></span>
               </div>
               <!-- Tactical False-Color Overlay Selector -->
               <div class="overlay-modes" id="reconOverlayModes">
                 <span class="card-meta" id="detMeta" style="display: none;">best_model_v4</span>
-                <span class="overlay-lbl">LAYER:</span>
+                <span class="overlay-lbl">Layer:</span>
                 <button class="overlay-btn active" data-overlay="box">Target Box</button>
                 <button class="overlay-btn" data-overlay="saliency">Saliency (JET)</button>
                 <button class="overlay-btn" data-overlay="mask">Camo Mask</button>
@@ -183,23 +182,23 @@
             <div class="card-body frame-container">
               <img id="detImg" class="feed-img" alt="SNN Detection" />
               <div class="frame-placeholder" id="detPlaceholder">
-                <div class="placeholder-text">SNN Inference Idle</div>
-                <div class="placeholder-hint">Rate coding &amp; spike generation on trigger</div>
+                <div class="placeholder-text">SNN inference idle</div>
+                <div class="placeholder-hint">Select a sample or upload an image</div>
               </div>
             </div>
           </div>
         </div>
 
         <!-- Bottom Reconnaissance Telemetry Strip -->
-        <div class="recon-telemetry">
+        <div class="recon-telemetry" id="detectionTelemetrySection">
           <div class="telemetry-box" id="verdictBox">
-            <div class="box-label">SECTOR VERDICT</div>
-            <div class="box-value highlight" id="reconVerdict">NO TARGET DETECTED</div>
-            <div class="box-sub" id="reconVerdictSub">Standby for optical trigger</div>
+            <div class="box-label">Result</div>
+            <div class="box-value highlight" id="reconVerdict">No target</div>
+            <div class="box-sub" id="reconVerdictSub">Ready</div>
           </div>
 
           <div class="telemetry-box">
-            <div class="box-label">SNN CONCEALMENT CONFIDENCE</div>
+            <div class="box-label">Detection score</div>
             <div class="box-value" id="reconConf">0.0%</div>
             <div class="progress-bar-wrap">
               <div class="progress-bar-fill" id="reconConfBar" style="width: 0%"></div>
@@ -207,24 +206,24 @@
           </div>
 
           <div class="telemetry-box">
-            <div class="box-label">TEXTURE COMPLEXITY (LAPLACIAN)</div>
+            <div class="box-label">Texture complexity</div>
             <div class="box-value" id="reconTex">0.0</div>
-            <div class="box-sub" id="reconGateReason">Scene gate: Awaiting evaluation</div>
+            <div class="box-sub" id="reconGateReason">Awaiting evaluation</div>
           </div>
 
           <div class="telemetry-box">
-            <div class="box-label">EDGE INFERENCE LATENCY</div>
+            <div class="box-label">Latency</div>
             <div class="box-value" id="reconLatency">0.0 ms</div>
-            <div class="box-sub" id="reconFps">Edge Target: ~60 FPS</div>
+            <div class="box-sub" id="reconFps">-- FPS</div>
           </div>
 
           <div class="telemetry-box" id="reconPowerBox">
             <div class="box-label" style="display: flex; justify-content: space-between; align-items: center;">
-              <span>LIVE SNN POWER TRACE</span>
+              <span>Power</span>
               <span class="text-emerald" id="reconPower">-- W</span>
             </div>
-            <canvas id="reconPowerCanvas" width="210" height="44" style="width: 100%; height: 44px; margin: 4px 0; border-radius: 4px; background: #06090e; border: 1px solid rgba(0, 229, 160, 0.25);"></canvas>
-            <div class="box-sub" id="reconEnergy">Awaiting hardware telemetry</div>
+            <canvas id="reconPowerCanvas" width="210" height="44" style="width: 100%; height: 44px; margin: 4px 0; border-radius: 4px; background: #06090e; border: 1px solid #242a36;"></canvas>
+            <div class="box-sub" id="reconEnergy">Awaiting telemetry</div>
           </div>
 
           <div class="telemetry-box action-box">
@@ -234,6 +233,119 @@
             <button class="btn btn-secondary" id="btnGoPower" type="button">
               SNN Power Profile →
             </button>
+          </div>
+        </div>
+
+        <!-- Live GPS (NEO-6M UART) & LoRa (ESP32 Ra-02 433MHz) Tactical Panel -->
+        <div class="panel-card subtab-hidden" id="gpsLoraPanel" style="margin-top: 16px;">
+          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div class="card-title">
+              <span class="dot-indicator tactical"></span> LIVE ROVER GPS (u-blox NEO-6M) &amp; LoRa 433MHz TELEMETRY (Ra-02)
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span class="phase-badge idle" id="gpsFixBadge">GPS: SEARCHING</span>
+              <span class="phase-badge idle" id="gpsSimBadge" style="display: none;">SIMULATED</span>
+              <span class="phase-badge idle" id="loraLinkBadge">LoRa: SEARCHING</span>
+              <button class="btn btn-sm btn-secondary" id="btnIndoorGps" type="button" title="Set demo GPS fix if indoors without sky view">Set Indoor Fix</button>
+              <button class="btn btn-sm btn-accent" id="btnSendLora" type="button" title="Transmit current GPS + SNN verdict over Ra-02 LoRa">Transmit LoRa Alert</button>
+            </div>
+          </div>
+          <div class="card-body" style="display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; padding: 14px;">
+            <!-- Left: Live Map + Coordinates -->
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
+                <div class="stat-pill">
+                  <div class="stat-lbl">LATITUDE</div>
+                  <div class="stat-val text-emerald" id="gpsLatVal" style="font-size: 14px;">--</div>
+                </div>
+                <div class="stat-pill">
+                  <div class="stat-lbl">LONGITUDE</div>
+                  <div class="stat-val text-emerald" id="gpsLonVal" style="font-size: 14px;">--</div>
+                </div>
+                <div class="stat-pill">
+                  <div class="stat-lbl">SATELLITES</div>
+                  <div class="stat-val" id="gpsSatsVal" style="font-size: 14px;">0</div>
+                </div>
+                <div class="stat-pill">
+                  <div class="stat-lbl">ALTITUDE</div>
+                  <div class="stat-val" id="gpsAltVal" style="font-size: 14px;">-- m</div>
+                </div>
+              </div>
+              <div id="gpsMapWrap" class="gps-no-fix" style="position: relative; height: 320px; border-radius: 6px; overflow: hidden; border: 1px solid #242a36; background: #06090e;">
+                <span class="phase-badge idle" id="gpsMapSimBadge" style="display: none; position: absolute; top: 8px; right: 8px; z-index: 5;">SIMULATED</span>
+                <iframe id="gpsMapFrame" title="Live Rover GPS Map" style="width: 100%; height: 100%; border: 0; display: none;" loading="lazy"></iframe>
+                <div id="gpsMapPlaceholder" style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #9aa5b8; font-size: 12px; gap: 6px; padding: 12px; text-align: center;">
+                  <span style="font-weight: 600;">No GPS fix</span>
+                  <span id="gpsStatusLine" style="color: #7c879b; font-size: 11px;">Waiting for NEO-6M NMEA on /dev/ttyTHS0</span>
+                </div>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9aa5b8;">
+                <span id="gpsPortLine" class="gps-attribution-note">UART: /dev/ttyTHS0 (9600 baud)</span>
+                <a id="gpsMapsLink" href="#" target="_blank" rel="noopener" style="color: #00c896; text-decoration: none; display: none;">Open in Google Maps ↗</a>
+              </div>
+            </div>
+
+            <!-- Right: LoRa TX Status & Packet Log -->
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
+                <div class="stat-pill">
+                  <div class="stat-lbl">LoRa MODULE</div>
+                  <div class="stat-val" style="font-size: 13px;">Ra-02 433MHz</div>
+                </div>
+                <div class="stat-pill">
+                  <div class="stat-lbl">Queued / Sent</div>
+                  <div class="stat-val text-cyan" style="font-size: 13px;"><span id="loraTxCount">0</span> / <span id="loraSentCount">0</span></div>
+                </div>
+                <div class="stat-pill">
+                  <div class="stat-lbl">LAST TX</div>
+                  <div class="stat-val" id="loraLastTx" style="font-size: 13px;">--</div>
+                </div>
+              </div>
+              <div style="background: #06090e; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px; flex: 1; display: flex; flex-direction: column; gap: 6px;">
+                <div style="font-size: 11px; color: #8a9bb5; letter-spacing: 0.06em; font-weight: 700;">Alert packets generated (radio TX not implemented)</div>
+                <div id="loraLogList" style="font-family: Consolas, monospace; font-size: 11px; color: #cbd5e1; max-height: 175px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;">
+                  <div style="color: #64748b;">No alert packets generated yet.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Unified GCS Rover Drive (WASD / Arrow Keys / D-Pad + SNN Auto-Tracking) -->
+        <div class="panel-card subtab-hidden" id="roverControlPanel" style="margin-top: 16px;">
+          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div class="card-title">
+              <span class="dot-indicator tactical"></span> TACTICAL ROVER DRIVE (ESP32 USB SERIAL · WASD + SNN AUTO-TRACK)
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span class="phase-badge idle" id="motorLinkBadge">Motor link: Not connected</span>
+              <span class="phase-badge idle" id="roverCmdBadge">CMD: STOP</span>
+              <span class="phase-badge idle" id="depthFusionBadge" style="display: none;">RGB-D: INACTIVE</span>
+              <button class="btn btn-sm btn-secondary" id="btnAutoTrack" type="button" title="Let SNN automatically steer rover toward detected camouflaged target">SNN Auto-Track: OFF</button>
+            </div>
+          </div>
+          <div class="card-body" id="roverDriveControlsWrap" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 18px; padding: 14px;">
+            <div style="display: flex; align-items: center; gap: 18px; flex-wrap: wrap;">
+              <!-- On-Screen D-Pad -->
+              <div style="display: grid; grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(2, 40px); gap: 6px;">
+                <div></div>
+                <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="f" type="button" title="Forward (W / Up)">W ▲</button>
+                <div></div>
+                <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="l" type="button" title="Turn Left (A / Left)">A ◀</button>
+                <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="b" type="button" title="Backward (S / Down)">S ▼</button>
+                <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="r" type="button" title="Turn Right (D / Right)">D ▶</button>
+              </div>
+              <button class="btn btn-sm" id="btnRoverStop" type="button" style="background: rgba(255,68,85,0.2); border: 1px solid rgba(255,68,85,0.5); color: #ff8a95; height: 40px; padding: 0 16px;">SPACE: E-STOP</button>
+              <div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #cbd5e1;">
+                <div><strong>Keyboard Drive:</strong> Hold <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or Arrow Keys (release = auto-stop)</div>
+                <div style="font-size: 11px; color: #8a9bb5;" id="roverLinkNote">USB Serial → ESP32 DevKit V1 (HW-130). Press Space anytime for Emergency Stop.</div>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <label for="roverSpeedSlider" style="font-size: 11px; color: #8a9bb5; font-weight: 700;">PWM SPEED:</label>
+              <input type="range" id="roverSpeedSlider" min="120" max="255" step="5" value="255" style="width: 110px;" />
+              <span id="roverSpeedVal" style="font-family: Consolas, monospace; font-size: 12px; color: #00e5a0; min-width: 30px;">255</span>
+            </div>
           </div>
         </div>
       </section>
@@ -575,10 +687,10 @@
                     <div class="bar-fill emerald" id="pwrSnnBar" style="width: 0%; transition: width 0.35s ease;"></div>
                   </div>
                 </div>
-                <div class="power-bar-item">
+                <div class="power-bar-item" id="pwrAnnRow">
                   <div class="bar-labels">
                     <span>Standard YOLOv8-Nano (Dense ANN)</span>
-                    <strong class="text-crimson" id="pwrAnn">-- W</strong>
+                    <strong class="text-crimson" id="pwrAnn">Baseline not connected</strong>
                   </div>
                   <div class="bar-track">
                     <div class="bar-fill crimson" id="pwrAnnBar" style="width: 0%; transition: width 0.35s ease;"></div>
@@ -586,9 +698,13 @@
                 </div>
                 <canvas id="sysPowerCardCanvas" class="spark-canvas" width="380" height="72"></canvas>
               </div>
-              <div class="bench-footer">
-                <span class="ratio-badge" id="pwrRatioBadge">Awaiting Benchmark</span>
+              <div class="bench-footer" style="flex-wrap: wrap; gap: 6px;">
+                <span class="ratio-badge" id="pwrRatioBadge">Baseline not connected</span>
                 <span id="pwrSensorFooter">Hardware Telemetry</span>
+                <div style="display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 4px;">
+                  <a id="openYoloBaselineLink" href="http://localhost:8081" target="_blank" rel="noopener" style="color: #00c896; font-size: 11px; text-decoration: none; white-space: nowrap;">Open YOLO baseline dashboard ↗</a>
+                  <input id="yoloUrlInput" type="text" value="http://localhost:8081" title="Override YOLO baseline dashboard URL (saved in localStorage)" style="flex: 1; min-width: 120px; background: #0b0d11; border: 1px solid #242a36; color: #9aa5b8; font-size: 11px; padding: 2px 6px; border-radius: 4px;" />
+                </div>
               </div>
             </div>
 
@@ -606,8 +722,8 @@
                     <div class="auto-num text-emerald" id="autoSnn">-- hrs</div>
                     <div class="auto-lbl">NeuroCamo SNN Runtime</div>
                   </div>
-                  <div class="autonomy-item">
-                    <div class="auto-num text-crimson" id="autoAnn">-- hrs</div>
+                  <div class="autonomy-item" id="autoAnnItem">
+                    <div class="auto-num text-crimson" id="autoAnn">Baseline not connected</div>
                     <div class="auto-lbl">Standard ANN Runtime</div>
                   </div>
                 </div>
@@ -634,7 +750,7 @@
               </div>
               <div class="bench-footer">
                 <span class="ratio-badge">Theoretical</span>
-                <span>Horowitz, ISSCC 2014 (45nm)</span>
+                <span>Estimated from a 45nm CMOS model (Horowitz, ISSCC 2014). Not measured.</span>
               </div>
             </div>
           </div>
@@ -681,6 +797,7 @@
                       <div class="stat-val text-emerald" id="liveSnnPwrVal">-- W</div>
                       <div class="stat-lbl">SNN Avg Power</div>
                       <div class="stat-sub">Peak: <span id="liveSnnPeakVal">-- W</span> | <span id="liveSnnEnergyVal">-- mJ</span></div>
+                      <div class="stat-sub" id="singleInfFootnote">Single inference</div>
                     </div>
                     <div class="stat-pill">
                       <div class="stat-val" id="liveRailNowVal">-- W</div>
@@ -766,10 +883,10 @@
                       <th>SNN Avg / Peak</th>
                       <th>SNN Energy (Total / Inf)</th>
                       <th>SNN Latency</th>
-                      <th>YOLOv8 Avg / Peak</th>
-                      <th>YOLOv8 Energy (Total / Inf)</th>
-                      <th>YOLOv8 Latency</th>
-                      <th>Efficiency</th>
+                      <th class="yolo-col">YOLOv8 Avg / Peak</th>
+                      <th class="yolo-col">YOLOv8 Energy (Total / Inf)</th>
+                      <th class="yolo-col">YOLOv8 Latency</th>
+                      <th class="yolo-col">Efficiency</th>
                       <th>Action</th>
                     </tr>
                   </thead>
@@ -780,6 +897,43 @@
                   </tbody>
                 </table>
               </div>
+            </div>
+          </div>
+
+          <!-- ROW 5: Real Measured Timestep Ablation (T = 4, 8, 16) -->
+          <div class="panel-card" style="margin-top: 14px;">
+            <div class="card-header">
+              <div>
+                <div class="card-title">
+                  <span class="dot-indicator tactical"></span> MEASURED SNN TIMESTEP ABLATION (T = 4, 8, 16 · REAL HARDWARE RUN)
+                </div>
+                <div class="card-meta" id="ablationMeta">Loading measured benchmark results...</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="session-table-wrap">
+                <table class="session-history-table">
+                  <thead>
+                    <tr>
+                      <th>Timesteps (T)</th>
+                      <th>Images Tested</th>
+                      <th>Camo Recall</th>
+                      <th>Mean Camo Conf</th>
+                      <th>Neg False Pos</th>
+                      <th>L3 Sparsity</th>
+                      <th>Mean Latency / FPS</th>
+                      <th>Measured Power</th>
+                      <th>Energy / Frame</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ablationBody">
+                    <tr>
+                      <td colspan="9" class="session-empty-cell">Run neurocamo/evaluation/run_real_benchmarks.py to generate measured ablation data.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="card-note" id="ablationFootnote" style="margin-top: 8px;">Sustained run</div>
             </div>
           </div>
         </div>
@@ -904,6 +1058,7 @@
       src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
       onerror="window.__echartsCdnFailed = true;"
     ></script>
-    <script src="app.js?v=15.4"></script>
+    <script src="app.js?v=15.7"></script>
+    <script src="ui-redesign.js?v=1.0"></script>
   </body>
 </html>

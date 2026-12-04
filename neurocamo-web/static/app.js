@@ -260,9 +260,17 @@ function formatSourceTruth(source, isEstimated, sensorDetail) {
       detail: sensorDetail || "Estimated from real psutil CPU & memory counters (no direct rail sensor)",
     };
   }
+  const devName = state.hwDeviceName || "";
+  const pwrSrc = state.hwPowerSource || src;
+  let friendly = devName ? `${devName} (${pwrSrc})` : `MEASURED: ${src}`;
+  if (!devName) {
+    const low = src.toLowerCase();
+    if (low.includes("nvml")) friendly = "Laptop GPU (NVML)";
+    else if (low.includes("ina") || low.includes("tegrastats")) friendly = "Jetson (INA3221/tegrastats)";
+  }
   return {
-    label: `MEASURED: ${src}`,
-    shortLabel: `MEASURED: ${src}`,
+    label: friendly,
+    shortLabel: friendly,
     isEstimated: false,
     cls: "measured",
     detail: sensorDetail || `Direct hardware rail telemetry via ${src}`,
@@ -780,7 +788,7 @@ function updateSessionReadouts(rec) {
     setTxt("pwrSnn", "-- W");
   }
 
-  if (Number.isFinite(yoloAvg)) {
+  if (Number.isFinite(yoloAvg) && yoloHasRuns) {
     state.latestMeasuredYoloW = yoloAvg;
     const yoloTxt = `${yoloAvg.toFixed(2)} W`;
     setTxt("miniYoloAvgW", yoloTxt);
@@ -788,10 +796,13 @@ function updateSessionReadouts(rec) {
     setTxt("pwrAnn", yoloTxt);
     setTxt("cmpYoloPower", yoloTxt);
     setTxt("hdrYoloPower", `${yoloAvg.toFixed(2)}W`);
+    setStyle("pwrAnnRow", "opacity", "1");
   } else {
-    setTxt("miniYoloAvgW", "-- W");
-    setTxt("liveYoloPwrVal", "-- W");
-    setTxt("pwrAnn", "-- W");
+    state.latestMeasuredYoloW = null;
+    setTxt("miniYoloAvgW", "n/a");
+    setTxt("liveYoloPwrVal", "n/a");
+    setTxt("pwrAnn", "Baseline not connected");
+    setStyle("pwrAnnRow", "opacity", "0.45");
   }
 
   setTxt("liveSnnPeakVal", Number.isFinite(snnPeak) ? `${snnPeak.toFixed(2)} W` : "-- W");
@@ -821,16 +832,20 @@ function updateSessionReadouts(rec) {
   setStyle("pwrAnnBar", "width", `${annPct.toFixed(1)}%`);
 
   const ratio =
-    cmp.power_ratio_yolo_over_snn ??
-    (Number.isFinite(snnAvg) && Number.isFinite(yoloAvg) && snnAvg > 0 ? yoloAvg / snnAvg : null);
+    cmp.power_ratio_yolo_over_snn && cmp.power_ratio_yolo_over_snn > 0
+      ? cmp.power_ratio_yolo_over_snn
+      : Number.isFinite(snnAvg) && Number.isFinite(yoloAvg) && yoloHasRuns && snnAvg > 0
+        ? yoloAvg / snnAvg
+        : null;
   const eSav = cmp.energy_savings_pct;
-  if (Number.isFinite(ratio)) {
+  if (Number.isFinite(ratio) && ratio > 0) {
     setTxt("livePwrRatioVal", `${Number(ratio).toFixed(2)}×`);
     setTxt("livePwrAdv", `${Number(ratio).toFixed(2)}× Lower Draw`);
     setTxt("pwrRatioBadge", `${Number(ratio).toFixed(2)}× Power Efficiency`);
   } else {
-    setTxt("livePwrRatioVal", "--×");
-    setTxt("livePwrAdv", rec.active ? "Sampling..." : "Awaiting Trace");
+    setTxt("livePwrRatioVal", "n/a");
+    setTxt("livePwrAdv", rec.active ? "Sampling..." : "Baseline not connected");
+    setTxt("pwrRatioBadge", "Baseline not connected");
   }
 
   setTxt(
@@ -1086,20 +1101,20 @@ function buildEChartsOption(session, compact) {
       },
       splitLine: { lineStyle: { color: "rgba(45, 56, 78, 0.4)", type: "dashed" } },
     },
-    graphic: hasSamples
-      ? []
-      : [
-          {
-            type: "text",
-            left: "center",
-            top: "middle",
-            style: {
-              text: "Awaiting live WebSocket power telemetry...",
-              fill: "#7b889e",
-              font: "12px monospace",
-            },
-          },
-        ],
+    graphic: [
+      {
+        type: "text",
+        left: "center",
+        top: "middle",
+        invisible: hasSamples,
+        style: {
+          text: "Awaiting live WebSocket power telemetry...",
+          fill: "#9aa5b8",
+          font: "12px sans-serif",
+          opacity: hasSamples ? 0 : 1,
+        },
+      },
+    ],
     series: [
       {
         name: "Baseline / Gap",
@@ -1441,20 +1456,21 @@ function renderSessionHistoryTable() {
       ? `${snn.mean_latency_ms.toFixed(1)} ms`
       : "--";
 
-    const yoloAvg = Number.isFinite(yolo.avg_watts) ? `${yolo.avg_watts.toFixed(2)} W` : "--";
-    const yoloPeak = Number.isFinite(yolo.peak_watts) ? `${yolo.peak_watts.toFixed(2)} W` : "--";
-    const yoloEnergy = Number.isFinite(yolo.total_energy_mj)
+    const hasYolo = (yolo.runs || 0) > 0 && Number.isFinite(yolo.avg_watts) && yolo.avg_watts > 0;
+    const yoloAvg = hasYolo ? `${yolo.avg_watts.toFixed(2)} W` : "n/a";
+    const yoloPeak = hasYolo && Number.isFinite(yolo.peak_watts) ? `${yolo.peak_watts.toFixed(2)} W` : "n/a";
+    const yoloEnergy = hasYolo && Number.isFinite(yolo.total_energy_mj)
       ? `${formatEnergyValue(yolo.total_energy_mj)} / ${formatEnergyValue(yolo.energy_per_inference_mj)}`
-      : "--";
-    const yoloLat = Number.isFinite(yolo.mean_latency_ms)
+      : "n/a";
+    const yoloLat = hasYolo && Number.isFinite(yolo.mean_latency_ms)
       ? `${yolo.mean_latency_ms.toFixed(1)} ms`
-      : "--";
+      : "n/a";
 
-    const ratioTxt = Number.isFinite(cmp.power_ratio_yolo_over_snn)
+    const ratioTxt = hasYolo && Number.isFinite(cmp.power_ratio_yolo_over_snn) && cmp.power_ratio_yolo_over_snn > 0
       ? `${cmp.power_ratio_yolo_over_snn.toFixed(2)}× (${Number(cmp.energy_savings_pct || 0).toFixed(0)}% saved)`
       : rec?.active
         ? "LIVE..."
-        : "--";
+        : "n/a";
 
     const timeStr = s.started_at_utc
       ? new Date(s.started_at_utc).toLocaleTimeString([], { hour12: false })
@@ -1510,11 +1526,30 @@ async function loadSystemStatus() {
   try {
     const res = await fetch("/api/status");
     const data = await res.json();
-    if (data.ready) {
+    const mode = data.mode || "dev";
+    const modelLoaded = data.model_loaded !== undefined ? Boolean(data.model_loaded) : Boolean(data.ready);
+    if (!modelLoaded) {
+      setTxt("sysStatusText", "MODEL NOT LOADED");
+    } else if (mode === "edge") {
       setTxt("sysStatusText", "EDGE READY");
+    } else {
+      setTxt("sysStatusText", "LAPTOP DEV MODE");
     }
+    if (data.device) {
+      state.hwDeviceName = data.device;
+      setTxt("singleInfFootnote", `Single inference, ${data.device}`);
+    }
+    if (data.power_source) {
+      state.hwPowerSource = data.power_source;
+    }
+    const savedYolo = localStorage.getItem("neurocamo_yolo_url");
+    const yoloUrl = (savedYolo && savedYolo.trim()) || data.yolo_url || "http://localhost:8081";
+    const yoloLink = document.getElementById("openYoloBaselineLink");
+    const yoloInput = document.getElementById("yoloUrlInput");
+    if (yoloLink) yoloLink.href = yoloUrl;
+    if (yoloInput && !yoloInput.matches(":focus")) yoloInput.value = yoloUrl;
     const pm = data.power_monitor || {};
-    const src = pm.source || data.power_source;
+    const src = data.power_source || pm.source || data.power_source;
     if (src) {
       const isEst = pm.is_estimated !== undefined ? pm.is_estimated : data.power_is_estimated;
       const detail = pm.sensor_detail || data.power_sensor_detail;
@@ -2944,19 +2979,28 @@ function updateBatteryAutonomy(mah) {
 
   const snnW = state.latestMeasuredSnnW;
   const annW = state.latestMeasuredYoloW;
-  if (!Number.isFinite(snnW) || snnW <= 0 || !Number.isFinite(annW) || annW <= 0) {
+  if (!Number.isFinite(snnW) || snnW <= 0) {
     setTxt("autoSnn", "-- hrs");
-    setTxt("autoAnn", "-- hrs");
+    setTxt("autoAnn", "Baseline not connected");
+    setStyle("autoAnnItem", "opacity", "0.45");
     setTxt("autoExtraHours", "Awaiting measured power");
     return;
   }
 
   const usableWh = wh * 0.85;
   const snnHrs = usableWh / snnW;
+  setTxt("autoSnn", `${snnHrs.toFixed(1)} hrs`);
+
+  if (!Number.isFinite(annW) || annW <= 0) {
+    setTxt("autoAnn", "Baseline not connected");
+    setStyle("autoAnnItem", "opacity", "0.45");
+    setTxt("autoExtraHours", "SNN runtime from measured power");
+    return;
+  }
+
+  setStyle("autoAnnItem", "opacity", "1");
   const annHrs = usableWh / annW;
   const delta = snnHrs - annHrs;
-
-  setTxt("autoSnn", `${snnHrs.toFixed(1)} hrs`);
   setTxt("autoAnn", `${annHrs.toFixed(1)} hrs`);
   setTxt(
     "autoExtraHours",
@@ -3021,5 +3065,393 @@ function updateBatteryAutonomy(mah) {
     document.addEventListener("DOMContentLoaded", observe);
   } else {
     observe();
+  }
+})();
+
+// ── Live GPS (u-blox NEO-6M UART) & LoRa (ESP32 Ra-02 433 MHz) Controller ────
+(function initGpsLoraTelemetry() {
+  let lastMapKey = "";
+
+  function renderGpsLora(data) {
+    if (!data) return;
+    const gps = data.gps || {};
+    const lora = data.lora || {};
+    const txLog = data.tx_log || [];
+
+    const gpsBadge = document.getElementById("gpsFixBadge");
+    if (gpsBadge) {
+      gpsBadge.textContent = gps.fix ? `GPS: ${gps.status_text || "LOCKED"}` : `GPS: ${gps.status_text || "NO FIX"}`;
+      gpsBadge.className = `phase-badge ${gps.fix ? "snn" : "idle"}`;
+    }
+    const isSim = Boolean(gps.fix && gps.is_simulated);
+    const simBadge = document.getElementById("gpsSimBadge");
+    if (simBadge) simBadge.style.display = isSim ? "inline-flex" : "none";
+    const mapSimBadge = document.getElementById("gpsMapSimBadge");
+    if (mapSimBadge) mapSimBadge.style.display = isSim ? "inline-flex" : "none";
+
+    const loraBadge = document.getElementById("loraLinkBadge");
+    if (loraBadge) {
+      loraBadge.textContent = lora.connected
+        ? `Alert packets generated (radio TX not implemented) · ${lora.port || "USB"}`
+        : "Alert packets generated (radio TX not implemented)";
+      loraBadge.className = `phase-badge ${lora.connected ? "complete" : "idle"}`;
+    }
+
+    const setT = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = v;
+    };
+
+    setT("gpsLatVal", gps.fix && gps.lat != null ? Number(gps.lat).toFixed(6) : "--");
+    setT("gpsLonVal", gps.fix && gps.lon != null ? Number(gps.lon).toFixed(6) : "--");
+    setT("gpsSatsVal", String(gps.sats ?? 0));
+    setT("gpsAltVal", gps.alt_m != null ? `${Number(gps.alt_m).toFixed(1)} m` : "-- m");
+    setT("gpsStatusLine", gps.status_text || "Waiting for u-blox NEO-6M NMEA fix...");
+    setT("gpsPortLine", `UART: ${gps.port || "/dev/ttyTHS0"} (9600 baud)${gps.last_nmea_at ? " · Last NMEA: " + gps.last_nmea_at : ""}`);
+
+    const mapFrame = document.getElementById("gpsMapFrame");
+    const mapPh = document.getElementById("gpsMapPlaceholder");
+    const mapsLink = document.getElementById("gpsMapsLink");
+
+    if (gps.fix && gps.lat != null && gps.lon != null) {
+      const lat = Number(gps.lat);
+      const lon = Number(gps.lon);
+      const key = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+      if (mapFrame && key !== lastMapKey) {
+        lastMapKey = key;
+        const d = 0.004;
+        mapFrame.src = `https://www.openstreetmap.org/export/embed.html?bbox=${lon - d},${lat - d},${lon + d},${lat + d}&layer=mapnik&marker=${lat},${lon}`;
+      }
+      if (mapFrame) mapFrame.style.display = "block";
+      if (mapPh) mapPh.style.display = "none";
+      if (mapsLink) {
+        mapsLink.href = `https://www.google.com/maps?q=${lat},${lon}`;
+        mapsLink.style.display = "inline";
+      }
+    } else {
+      if (mapFrame) mapFrame.style.display = "none";
+      if (mapPh) mapPh.style.display = "flex";
+      if (mapsLink) mapsLink.style.display = "none";
+    }
+
+    setT("loraTxCount", String(lora.queued_count ?? lora.tx_count ?? 0));
+    setT("loraSentCount", String(lora.sent_count ?? 0));
+    setT("loraLastTx", lora.last_tx_at || "--");
+
+    const logEl = document.getElementById("loraLogList");
+    if (logEl && txLog.length > 0) {
+      logEl.innerHTML = txLog
+        .map(
+          (e) =>
+            `<div style="padding:4px 6px;border-radius:4px;background:rgba(255,255,255,0.03);border-left:2px solid ${
+              e.sent_hw ? "#00e5a0" : "#f5a300"
+            };"><span style="color:#64748b;">[${e.time}]</span> <span style="color:${
+              e.sent_hw ? "#00e5a0" : "#f5a300"
+            };">${e.sent_hw ? "RF TX" : "QUEUED"}</span> ${e.packet}</div>`
+        )
+        .join("");
+    }
+
+    const rover = data.rover || {};
+    const motorConn = Boolean(rover.motor_connected);
+    const motorBadge = document.getElementById("motorLinkBadge");
+    if (motorBadge) {
+      motorBadge.textContent = motorConn ? "Motor link: Connected" : "Motor link: Not connected";
+      motorBadge.className = `phase-badge ${motorConn ? "complete" : "idle"}`;
+    }
+    const driveWrap = document.getElementById("roverDriveControlsWrap");
+    if (driveWrap) {
+      driveWrap.style.opacity = motorConn ? "1" : "0.45";
+    }
+    const linkNote = document.getElementById("roverLinkNote");
+    if (linkNote) {
+      linkNote.textContent = motorConn
+        ? "ESP32 USB Serial connected (115200 baud). Press Space anytime for Emergency Stop."
+        : "Plug the ESP32 into this machine and close Arduino Serial Monitor.";
+    }
+    const cmdBadge = document.getElementById("roverCmdBadge");
+    if (cmdBadge) {
+      cmdBadge.textContent = `CMD: ${rover.last_cmd_label || "STOP"}`;
+      cmdBadge.className = `phase-badge ${rover.last_cmd && rover.last_cmd !== "s" ? "snn" : "idle"}`;
+    }
+    const autoBtn = document.getElementById("btnAutoTrack");
+    if (autoBtn) {
+      const on = Boolean(rover.autotrack);
+      autoBtn.textContent = on ? "SNN Auto-Track: ON" : "SNN Auto-Track: OFF";
+      autoBtn.className = `btn btn-sm ${on ? "btn-accent" : "btn-secondary"}`;
+    }
+    const df = state.currentResult?.depth_fusion;
+    const dfBadge = document.getElementById("depthFusionBadge");
+    if (dfBadge && df && df.available) {
+      dfBadge.style.display = "inline-flex";
+      dfBadge.textContent = `RGB-D: ${df.target_range_m}m (Relief ${df.depth_relief_m}m, +${Math.round(df.fusion_boost * 100)}%)`;
+      dfBadge.className = "phase-badge complete";
+    }
+  }
+
+  async function pollGpsLora() {
+    try {
+      const r = await fetch("/api/gps_lora");
+      if (r.ok) renderGpsLora(await r.json());
+    } catch (_) {}
+  }
+
+  function bindButtons() {
+    const btnSend = document.getElementById("btnSendLora");
+    if (btnSend) {
+      btnSend.addEventListener("click", async () => {
+        const cur = state.currentResult || {};
+        const payload = {
+          verdict: cur.verdict || "TACTICAL PING",
+          confidence: cur.confidence ? Number(cur.confidence) * 100 : 0,
+          power_w: state.latestMeasuredSnnW ?? null,
+          bearing_deg: cur.rover_telemetry?.bearing_deg ?? 0,
+          filename: cur.filename || "manual_tx",
+          record_pin: true,
+        };
+        try {
+          const r = await fetch("/api/lora/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            if (d.entry && d.entry.skipped && d.entry.reason === "NO_FIX") {
+              const logEl = document.getElementById("loraLogList");
+              if (logEl) {
+                const note = document.createElement("div");
+                note.style.cssText = "padding:4px 6px;border-radius:4px;background:rgba(255,255,255,0.03);border-left:2px solid #9aa5b8;color:#9aa5b8;";
+                note.textContent = "No GPS fix, not queued";
+                logEl.prepend(note);
+              }
+            } else if (d.state) {
+              renderGpsLora(d.state);
+            }
+          }
+        } catch (err) {
+          console.warn("LoRa manual TX error:", err);
+        }
+      });
+    }
+
+    const btnIndoor = document.getElementById("btnIndoorGps");
+    if (btnIndoor) {
+      btnIndoor.addEventListener("click", async () => {
+        const input = prompt("Enter indoor lab GPS coordinates (lat, lon):", "12.971599, 77.594566");
+        if (!input) return;
+        const parts = input.split(",").map((s) => parseFloat(s.trim()));
+        if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) {
+          alert("Please enter valid coordinates like: 12.971599, 77.594566");
+          return;
+        }
+        try {
+          const r = await fetch("/api/gps/manual", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ lat: parts[0], lon: parts[1], sats: 8 }),
+          });
+          if (r.ok) renderGpsLora(await r.json());
+        } catch (err) {
+          console.warn("Manual GPS set error:", err);
+        }
+      });
+    }
+
+    const yoloLink = document.getElementById("openYoloBaselineLink");
+    const yoloInput = document.getElementById("yoloUrlInput");
+    const savedYolo = localStorage.getItem("neurocamo_yolo_url");
+    if (yoloLink && savedYolo) yoloLink.href = savedYolo;
+    if (yoloInput) {
+      if (savedYolo) yoloInput.value = savedYolo;
+      yoloInput.addEventListener("input", () => {
+        const val = yoloInput.value.trim() || "http://localhost:8081";
+        localStorage.setItem("neurocamo_yolo_url", val);
+        if (yoloLink) yoloLink.href = val;
+      });
+    }
+
+    pollGpsLora();
+    setInterval(pollGpsLora, 2000);
+
+    // Load real measured timestep ablation benchmarks (T=4, 8, 16)
+    fetch("/api/real_benchmarks")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || !d.available || !Array.isArray(d.ablation)) return;
+        const meta = document.getElementById("ablationMeta");
+        if (meta) {
+          meta.textContent = `Measured on ${d.accelerator || "GPU"} · ${d.checkpoint || "best_model_v4.pth"} · ${d.power_source || "HW"} · ${d.generated_at || ""}`;
+        }
+        const foot = document.getElementById("ablationFootnote");
+        if (foot && d.ablation.length > 0) {
+          const nImgs = d.ablation[0].images_tested ?? 0;
+          const ablDev = d.accelerator || "unknown";
+          const curDev = state.hwDeviceName || "";
+          const mismatch = curDev && ablDev && ablDev.toLowerCase() !== curDev.toLowerCase()
+            ? ` · Measured on ${ablDev}, not this machine`
+            : "";
+          foot.textContent = `Sustained run, ${nImgs} images, ${ablDev}${mismatch}`;
+        }
+        const body = document.getElementById("ablationBody");
+        if (body && d.ablation.length > 0) {
+          body.innerHTML = d.ablation
+            .map(
+              (r) => `<tr>
+                <td><strong>T = ${r.timesteps}</strong></td>
+                <td>${r.images_tested}</td>
+                <td class="text-emerald"><strong>${r.camo_recall_pct}%</strong></td>
+                <td>${r.mean_camo_conf_pct}%</td>
+                <td>${r.neg_false_positive_pct}%</td>
+                <td>${r.mean_sparsity_pct}%</td>
+                <td>${r.mean_latency_ms} ms (${r.fps} FPS)</td>
+                <td>${r.mean_watts} W</td>
+                <td class="text-cyan">${r.energy_mj_per_frame} mJ</td>
+              </tr>`
+            )
+            .join("");
+        }
+      })
+      .catch(() => {});
+
+    // ── WASD + D-Pad + Auto-Track Rover Drive (120 ms heartbeat) ─────────────
+    let activeKeyCmd = null;
+    let driveHeartbeatTimer = null;
+    let autotrackOn = false;
+
+    async function sendRoverCmd(cmd, source = "wasd") {
+      try {
+        const r = await fetch("/api/rover/cmd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cmd, source }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.rover) renderGpsLora({ ...d, rover: d.rover });
+        }
+      } catch (_) {}
+    }
+
+    function stopDriveHeartbeat(source = "wasd") {
+      if (driveHeartbeatTimer) {
+        clearInterval(driveHeartbeatTimer);
+        driveHeartbeatTimer = null;
+      }
+      if (activeKeyCmd !== null) {
+        activeKeyCmd = null;
+        sendRoverCmd("s", source);
+      }
+    }
+
+    function startDriveHeartbeat(cmd, source = "wasd") {
+      if (driveHeartbeatTimer && activeKeyCmd === cmd) return;
+      if (driveHeartbeatTimer) {
+        clearInterval(driveHeartbeatTimer);
+        driveHeartbeatTimer = null;
+      }
+      activeKeyCmd = cmd;
+      sendRoverCmd(cmd, source);
+      driveHeartbeatTimer = setInterval(() => {
+        if (activeKeyCmd === cmd) {
+          sendRoverCmd(cmd, source);
+        }
+      }, 120);
+    }
+
+    const KEY_MAP = {
+      w: "f", arrowup: "f",
+      s: "b", arrowdown: "b",
+      a: "l", arrowleft: "l",
+      d: "r", arrowright: "r",
+    };
+
+    window.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      const k = e.key.toLowerCase();
+      if (k === " ") {
+        e.preventDefault();
+        if (driveHeartbeatTimer) {
+          clearInterval(driveHeartbeatTimer);
+          driveHeartbeatTimer = null;
+        }
+        activeKeyCmd = null;
+        if (autotrackOn) {
+          autotrackOn = false;
+          fetch("/api/autotrack", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: false }),
+          }).then((r) => r.json()).then(renderGpsLora).catch(() => {});
+        }
+        sendRoverCmd("s", "estop");
+        return;
+      }
+      const cmd = KEY_MAP[k];
+      if (!cmd || e.repeat || activeKeyCmd === cmd) return;
+      if (k.startsWith("arrow")) e.preventDefault();
+      startDriveHeartbeat(cmd, "wasd");
+    });
+
+    window.addEventListener("keyup", (e) => {
+      const cmd = KEY_MAP[e.key.toLowerCase()];
+      if (cmd && activeKeyCmd === cmd) {
+        stopDriveHeartbeat("wasd");
+      }
+    });
+
+    window.addEventListener("blur", () => stopDriveHeartbeat("blur"));
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopDriveHeartbeat("hidden");
+    });
+
+    document.querySelectorAll(".rover-dpad").forEach((btn) => {
+      const cmd = btn.getAttribute("data-cmd");
+      const start = (ev) => { ev.preventDefault(); startDriveHeartbeat(cmd, "dpad"); };
+      const stop = (ev) => { ev.preventDefault(); stopDriveHeartbeat("dpad"); };
+      btn.addEventListener("mousedown", start);
+      btn.addEventListener("mouseup", stop);
+      btn.addEventListener("mouseleave", stop);
+      btn.addEventListener("touchstart", start);
+      btn.addEventListener("touchend", stop);
+    });
+
+    const btnStop = document.getElementById("btnRoverStop");
+    if (btnStop) btnStop.addEventListener("click", () => sendRoverCmd("s", "estop"));
+
+    const spdSlider = document.getElementById("roverSpeedSlider");
+    if (spdSlider) {
+      spdSlider.addEventListener("input", (e) => {
+        const v = document.getElementById("roverSpeedVal");
+        if (v) v.textContent = e.target.value;
+      });
+      spdSlider.addEventListener("change", (e) => sendRoverCmd(`speed ${e.target.value}`, "slider"));
+    }
+
+    const btnAuto = document.getElementById("btnAutoTrack");
+    if (btnAuto) {
+      btnAuto.addEventListener("click", async () => {
+        autotrackOn = !autotrackOn;
+        try {
+          const r = await fetch("/api/autotrack", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: autotrackOn }),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            autotrackOn = Boolean(d.rover?.autotrack);
+            renderGpsLora(d);
+          }
+        } catch (_) {}
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindButtons);
+  } else {
+    bindButtons();
   }
 })();

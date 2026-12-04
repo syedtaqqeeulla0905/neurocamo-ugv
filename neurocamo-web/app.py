@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import select
 import socket
 import struct
@@ -50,9 +51,11 @@ if NEUROCAMO_ROOT not in sys.path:
 
 from inference import ModelBundle, run_inference
 from power_monitor import PowerMonitor
+from gps_lora import GPSLoRaManager
 
 HOST = os.environ.get("NEUROCAMO_HOST", "0.0.0.0")
 PORT = int(os.environ.get("NEUROCAMO_PORT", "8080"))
+YOLO_URL = os.environ.get("NEUROCAMO_YOLO_URL", "http://localhost:8081").strip()
 MAX_UPLOAD_MB = 25
 ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".avif"}
 
@@ -91,6 +94,8 @@ except Exception:
 
 # Pure SNN Edge Mode (YOLOv8 baseline runs on its own dedicated laptop dashboard)
 print("  [MODE] Pure NeuroCamo SNN Edge Deployment (No CNN/YOLO loaded)")
+GPS_LORA = GPSLoRaManager()
+print("  [READY] GPS (NEO-6M UART) & LoRa (ESP32 Ra-02 USB) Bridge Active")
 
 
 # ── RFC 6455 WebSocket Hub & Hardware Power Telemetry ───────────────────────
@@ -419,11 +424,21 @@ def sanitize_json(obj):
 @app.get("/api/status")
 def status():
     i = BUNDLE.info
+    is_edge = (platform.machine().lower() == "aarch64") or os.path.exists("/etc/nv_tegra_release")
+    pm_caps = POWER_MONITOR.get_capabilities()
+    hw_name = i.accelerator
+    if is_edge and "xavier" in hw_name.lower():
+        hw_name = "Jetson Xavier NX"
     return jsonify(
         {
-            "ready": True,
-            "device": i.device,
+            "ready": bool(i.checkpoint_loaded),
+            "mode": "edge" if is_edge else "dev",
+            "model_loaded": bool(i.checkpoint_loaded),
+            "device": hw_name,
+            "device_type": i.device,
             "accelerator": i.accelerator,
+            "power_source": pm_caps.get("source", "psutil"),
+            "yolo_url": YOLO_URL,
             "epoch": i.epoch,
             "val_loss": round(i.val_loss, 4),
             "checkpoint_loaded": i.checkpoint_loaded,
@@ -431,6 +446,7 @@ def status():
             "params": i.params,
             "timesteps": i.timesteps,
             "head": i.head,
+            "engine": getattr(BUNDLE, "engine_name", "PyTorch"),
             "defaulted_keys": i.defaulted_keys or [],
             "unexpected_keys": i.unexpected_keys or [],
             "power_monitor": POWER_MONITOR.get_capabilities(),
@@ -775,12 +791,13 @@ def _process_bgr(
     env_filter: str = "normal",
     is_live: bool = False,
     stream_quality: str = "high",
+    depth_m: np.ndarray | None = None,
 ):
     """Fast single-pass SNN processing for live streams, webcam frames, and re-evals."""
     bgr_proc, input_b64, jpeg_qual = _prepare_frame(bgr, env_filter, stream_quality)
     _sync_cuda()
 
-    out = run_inference(BUNDLE, bgr_proc, is_live=is_live)
+    out = run_inference(BUNDLE, bgr_proc, is_live=is_live, depth_m=depth_m)
     _sync_cuda()
     _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=is_live)
 
@@ -790,6 +807,11 @@ def _process_bgr(
     is_est = bool(live_snap["is_estimated"])
 
     _attach_telemetry_and_energy(out, snn_pwr, None, None, None, src, is_est)
+    if is_live:
+        rt = out.get("rover_telemetry") or {}
+        auto_res = GPS_LORA.step_autotrack(bool(rt.get("detected", False)), float(rt.get("bearing_deg", 0.0)))
+        if auto_res is not None:
+            out["rover_state"] = auto_res
     return out
 
 
@@ -877,7 +899,85 @@ def _run_benchmark_pipeline(
     out["latency_ms"] = round(float(snn_phase["mean_latency_ms"] or out.get("latency_ms", 0.0)), 1)
     _attach_telemetry_and_energy(out, snn_avg_w, None, snn_epi_mj, None, src, is_est)
     out["benchmark_session"] = session_record
+
+    # Auto-transmit tactical GPS + SNN alert over ESP32 Ra-02 LoRa when target detected
+    try:
+        conf_pct = float(out.get("confidence", 0.0)) * 100.0
+        verdict = str(out.get("verdict", "SCAN"))
+        bearing = float((out.get("rover_telemetry") or {}).get("bearing_deg", 0.0))
+        if conf_pct >= 25.0:
+            GPS_LORA.send_lora_alert(
+                verdict=verdict,
+                confidence_pct=conf_pct,
+                power_w=snn_avg_w,
+                bearing_deg=bearing,
+                filename=filename,
+                record_pin=True,
+            )
+    except Exception as _le:
+        print(f"LoRa auto-alert warning: {_le}")
+    out["gps_lora"] = GPS_LORA.snapshot()
     return out
+
+
+@app.get("/api/gps_lora")
+def api_gps_lora():
+    return jsonify(sanitize_json(GPS_LORA.snapshot()))
+
+
+@app.post("/api/lora/send")
+def api_lora_send():
+    body = request.get_json(silent=True) or {}
+    verdict = str(body.get("verdict", "TACTICAL PING"))
+    conf = float(body.get("confidence", 0.0))
+    pwr = body.get("power_w")
+    entry = GPS_LORA.send_lora_alert(
+        verdict=verdict,
+        confidence_pct=conf,
+        power_w=float(pwr) if pwr is not None else None,
+        bearing_deg=float(body.get("bearing_deg", 0.0)),
+        filename=str(body.get("filename", "manual_ping")),
+        record_pin=bool(body.get("record_pin", False)),
+    )
+    return jsonify(sanitize_json({"entry": entry, "state": GPS_LORA.snapshot()}))
+
+
+@app.post("/api/gps/manual")
+def api_gps_manual():
+    body = request.get_json(silent=True) or {}
+    try:
+        lat = float(body["lat"])
+        lon = float(body["lon"])
+        sats = int(body.get("sats", 8))
+    except Exception:
+        return jsonify({"error": "Provide numeric lat and lon"}), 400
+    return jsonify(sanitize_json(GPS_LORA.set_manual_fix(lat, lon, sats)))
+
+
+@app.post("/api/rover/cmd")
+def api_rover_cmd():
+    body = request.get_json(silent=True) or {}
+    cmd = str(body.get("cmd", "s"))
+    src = str(body.get("source", "wasd"))
+    return jsonify(sanitize_json({"rover": GPS_LORA.send_rover_cmd(cmd, source=src)}))
+
+
+@app.post("/api/autotrack")
+def api_autotrack():
+    body = request.get_json(silent=True) or {}
+    enabled = bool(body.get("enabled", False))
+    return jsonify(sanitize_json(GPS_LORA.set_autotrack(enabled)))
+
+
+@app.get("/api/real_benchmarks")
+def api_real_benchmarks():
+    path = os.path.join(RESULTS_DIR, "real_benchmarks.json")
+    if not os.path.exists(path):
+        return jsonify({"available": False, "ablation": [], "per_image_t16": []})
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    data["available"] = True
+    return jsonify(sanitize_json(data))
 
 
 @app.get("/api/detect_sample/<sample_id>")
@@ -1129,8 +1229,12 @@ _rs_pipeline = None
 _rs_lock = threading.Lock()
 
 
+_rs_align = None
+_rs_depth_scale = 0.001
+
+
 def _get_rs_pipeline():
-    global _rs_pipeline
+    global _rs_pipeline, _rs_align, _rs_depth_scale
     if not _RS_AVAILABLE:
         raise RuntimeError("pyrealsense2 not installed")
     if _rs_pipeline is None:
@@ -1138,11 +1242,21 @@ def _get_rs_pipeline():
         cfg = rs.config()
         try:
             cfg.enable_stream(rs.stream.color, 424, 240, rs.format.bgr8, 30)
-            pipe.start(cfg)
+            cfg.enable_stream(rs.stream.depth, 424, 240, rs.format.z16, 30)
+            profile = pipe.start(cfg)
         except Exception:
             cfg = rs.config()
             cfg.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
-            pipe.start(cfg)
+            try:
+                cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+            except Exception:
+                pass
+            profile = pipe.start(cfg)
+        try:
+            _rs_depth_scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
+            _rs_align = rs.align(rs.stream.color)
+        except Exception:
+            _rs_align = None
         for _ in range(10):
             pipe.wait_for_frames()
         _rs_pipeline = pipe
@@ -1156,6 +1270,7 @@ def detect_realsense():
         env_filter = str(body.get("env_filter", request.args.get("env", "normal")))
         is_live = bool(body.get("is_live", True))
         stream_quality = str(body.get("stream_quality", request.args.get("stream_quality", "high")))
+        depth_m = None
         with _rs_lock:
             pipeline = _get_rs_pipeline()
             frames = pipeline.wait_for_frames(timeout_ms=1500)
@@ -1165,16 +1280,28 @@ def detect_realsense():
                 if not newer:
                     break
                 frames = newer
+            if _rs_align is not None:
+                try:
+                    frames = _rs_align.process(frames)
+                except Exception:
+                    pass
             color_frame = frames.get_color_frame()
             if not color_frame:
                 return jsonify({"error": "No color frame received from RealSense camera"}), 400
             bgr = np.asanyarray(color_frame.get_data()).copy()
+            try:
+                depth_frame = frames.get_depth_frame()
+                if depth_frame:
+                    depth_m = np.asanyarray(depth_frame.get_data()).astype(np.float32) * _rs_depth_scale
+            except Exception:
+                depth_m = None
         out = _process_bgr(
             bgr,
             "RealSense D435i Live",
             env_filter=env_filter,
             is_live=is_live,
             stream_quality=stream_quality,
+            depth_m=depth_m,
         )
         # In live mode: return only essential images, with saliency and camo mask referencing result_png
         out["saliency_png"] = out["result_png"]

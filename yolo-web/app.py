@@ -198,14 +198,20 @@ def _run_yolo_benchmark(bgr: np.ndarray, filename: str, conf: float, is_live: bo
     with _bench_lock:
         try:
             POWER_MONITOR.start_session(session_id, image_name=filename, initial_phase="idle_baseline")
-            time.sleep(0.5)
+            time.sleep(0.4)
+
+            # Ramp GPU clocks up to steady-state before sampling sustained YOLOv8 load
+            t_ramp = time.perf_counter()
+            while (time.perf_counter() - t_ramp) < 0.45:
+                YOLO_MODEL(bgr, conf=conf, verbose=False, device=DEVICE)
+                _sync_cuda()
 
             POWER_MONITOR.set_phase("yolo_inference")
             t_start = time.perf_counter()
             det, lat0 = _run_yolo_once(bgr, conf)
             latencies.append(lat0)
 
-            while (time.perf_counter() - t_start) < 1.2 or len(latencies) < 5:
+            while (time.perf_counter() - t_start) < 2.0 or len(latencies) < 10:
                 _sync_cuda()
                 t1 = time.perf_counter()
                 YOLO_MODEL(bgr, conf=conf, verbose=False, device=DEVICE)
