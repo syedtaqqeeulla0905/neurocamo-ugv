@@ -796,12 +796,42 @@ def _process_bgr(
     depth_m: np.ndarray | None = None,
 ):
     """Fast single-pass SNN processing for live streams, webcam frames, and re-evals."""
-    bgr_proc, input_b64, jpeg_qual = _prepare_frame(bgr, env_filter, stream_quality)
-    _sync_cuda()
+    global RAW_UNFILTERED_BGR, LAST_BGR
+    if is_live:
+        # Run SNN at full sensor clarity (up to 640px) for maximum standoff detection distance,
+        # then downscale only the outgoing JPEGs to stream_quality so Wi-Fi streaming stays lag-free.
+        h0, w0 = bgr.shape[:2]
+        snn_src = bgr
+        if max(h0, w0) > 640:
+            s0 = 640.0 / max(h0, w0)
+            snn_src = cv2.resize(bgr, (int(w0 * s0), int(h0 * s0)), interpolation=cv2.INTER_AREA)
+        RAW_UNFILTERED_BGR = snn_src.copy()
+        bgr_snn = apply_environmental_filter(snn_src, env_filter)
+        LAST_BGR = bgr_snn.copy()
 
-    out = run_inference(BUNDLE, bgr_proc, is_live=is_live, depth_m=depth_m)
-    _sync_cuda()
-    _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=is_live)
+        _sync_cuda()
+        out = run_inference(BUNDLE, bgr_snn, is_live=True, depth_m=depth_m)
+        _sync_cuda()
+
+        max_edge, jpeg_qual = _quality_params(stream_quality)
+        hs, ws = bgr_snn.shape[:2]
+        if max(hs, ws) > max_edge:
+            sc = float(max_edge) / max(hs, ws)
+            new_sz = (max(1, int(ws * sc)), max(1, int(hs * sc)))
+            bgr_proc = cv2.resize(bgr_snn, new_sz, interpolation=cv2.INTER_AREA)
+            out["annotated_rgb"] = cv2.resize(out["annotated_rgb"], new_sz, interpolation=cv2.INTER_AREA)
+            out["image_size"] = [new_sz[0], new_sz[1]]
+        else:
+            bgr_proc = bgr_snn
+        ok_in, buf_in = cv2.imencode(".jpg", bgr_proc, [cv2.IMWRITE_JPEG_QUALITY, jpeg_qual])
+        input_b64 = "data:image/jpeg;base64," + base64.b64encode(buf_in).decode("ascii") if ok_in else ""
+        _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=True)
+    else:
+        bgr_proc, input_b64, jpeg_qual = _prepare_frame(bgr, env_filter, stream_quality)
+        _sync_cuda()
+        out = run_inference(BUNDLE, bgr_proc, is_live=False, depth_m=depth_m)
+        _sync_cuda()
+        _attach_visual_artifacts(out, bgr_proc, input_b64, filename, env_filter, jpeg_qual, is_live=False)
 
     live_snap = POWER_MONITOR.read_live()
     snn_pwr = float(live_snap["watts"])
@@ -1271,10 +1301,10 @@ def _get_rs_pipeline():
     if not _RS_AVAILABLE:
         raise RuntimeError("pyrealsense2 not installed")
     if _rs_pipeline is None:
-        # Try fast 424x240 color+depth, then 640x480 color+depth, then 640x480 color-only.
+        # Prefer 640x480 color+depth for maximum standoff detection range, then 424x240, then color-only.
         attempts = [
-            (424, 240, True),
             (640, 480, True),
+            (424, 240, True),
             (640, 480, False),
         ]
         last_err = None

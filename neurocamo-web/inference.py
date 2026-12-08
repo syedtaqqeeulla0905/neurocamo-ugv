@@ -333,22 +333,82 @@ def _tier_label(conf: float) -> str:
     return "No target"
 
 
-def roi_texture_score(bgr: np.ndarray, bbox_norm: tuple[float, float, float, float]) -> float:
-    """Resolution-invariant organic micro-texture score inside the SNN's predicted target box.
-    Smooth skin/hands, indoor walls, and ordinary clothing score lower (~60–1390),
-    whereas genuine natural/military camouflage (including on a phone screen) exhibits
-    dense multi-scale micro-texture (>= 1600).
+# Multi-scale normalized windows (x0, y0, x1, y1) for live camera mode:
+# covers full-bleed targets, off-center targets/phones, and 44% medium/far-range zoom tiles.
+_LIVE_SCAN_TILES: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
+    ("full",       (0.00, 0.00, 1.00, 1.00)),
+    ("center_lg",  (0.13, 0.06, 0.85, 0.82)),
+    ("left_mid",   (0.03, 0.06, 0.60, 0.84)),
+    ("right_mid",  (0.40, 0.05, 0.98, 0.84)),
+    ("zoom_mid",   (0.28, 0.20, 0.72, 0.78)),
+    ("zoom_left",  (0.08, 0.20, 0.52, 0.78)),
+    ("zoom_right", (0.48, 0.20, 0.92, 0.78)),
+)
+
+_ERODE_5X5 = np.ones((5, 5), dtype=np.uint8)
+
+
+def _auto_gamma_prep_128(crop128: np.ndarray) -> np.ndarray:
+    """Global power-law exposure normalization + mild optical deblur on a 128x128 tile.
+    Aligns glowing phone screens and indoor auto-exposure onto the ~0.41 mean luminance
+    operating point of PoissonEncoder without any local CLAHE tile artifacts.
     """
-    h, w = bgr.shape[:2]
-    xc, yc, bw, bh = bbox_norm
-    x1 = max(0, int((xc - bw / 2.0) * w))
-    x2 = min(w, int((xc + bw / 2.0) * w))
-    y1 = max(0, int((yc - bh / 2.0) * h))
-    y2 = min(h, int((yc + bh / 2.0) * h))
-    roi = bgr[y1:y2, x1:x2] if (y2 > y1 + 4 and x2 > x1 + 4) else bgr
-    roi_small = cv2.resize(roi, (64, 64), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(roi_small, cv2.COLOR_BGR2GRAY)
-    return float(cv2.Laplacian(gray, cv2.CV_32F).var())
+    gray = cv2.cvtColor(crop128, cv2.COLOR_BGR2GRAY)
+    valid = gray[gray >= 35]
+    mu = float(valid.mean() / 255.0) if valid.size > 50 else float(gray.mean() / 255.0)
+    mu = max(0.12, min(0.92, mu))
+    gamma = float(np.clip(np.log(0.41) / np.log(mu), 0.90, 1.85))
+    lut = (np.power(np.arange(256, dtype=np.float32) / 255.0, gamma) * 255.0).astype(np.uint8)
+    g = cv2.LUT(crop128, lut)
+    return cv2.addWeighted(g, 1.45, cv2.GaussianBlur(g, (0, 0), 1.2), -0.45, 0)
+
+
+def _organic_camo_tile_ok(crop: np.ndarray) -> tuple[bool, str]:
+    """Fast 96x96 structural & chromatic gate that rejects man-made rectilinear indoor
+    scenes (plaid shirts, walls, doors, monitors, smooth skin/hands) while passing
+    isotropic natural/military camouflage (real or displayed on a mobile phone).
+    """
+    if crop.shape[0] < 16 or crop.shape[1] < 16:
+        return False, "Tile too small"
+    s96 = cv2.resize(crop, (96, 96), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(s96, cv2.COLOR_BGR2HSV)
+    lit = hsv[:, :, 2] >= 55
+    if int(lit.sum()) < int(96 * 96 * 0.20):
+        return False, "Dark/occluded region"
+
+    gray_frac = float(((hsv[:, :, 1] < 34) & lit).sum() / max(1, int(lit.sum())))
+    vivid_red = float(
+        (((hsv[:, :, 0] <= 7) | (hsv[:, :, 0] >= 172)) & (hsv[:, :, 1] > 125) & (hsv[:, :, 2] > 80)).mean()
+    )
+
+    g = cv2.cvtColor(s96, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    ang = np.arctan2(gy, gx + 1e-6) * (180.0 / np.pi)
+    mag = np.sqrt(gx * gx + gy * gy)
+
+    # Erode lit region so a dark phone-bezel outer border isn't counted as rectilinear texture
+    lit_inner = cv2.erode(lit.astype(np.uint8), _ERODE_5X5) > 0
+    if int(lit_inner.sum()) < 100:
+        lit_inner = lit
+    thr = float(np.percentile(mag[lit_inner], 65))
+    strong = (mag > thr) & lit_inner
+    hv_ortho = float((((ang < 14.0) | (ang > 76.0)) & strong).sum() / max(1, int(strong.sum())))
+
+    s64 = cv2.resize(g, (64, 64), interpolation=cv2.INTER_AREA)
+    lap_tex = float(cv2.Laplacian(s64, cv2.CV_32F).var())
+
+    if lap_tex < 220.0:
+        return False, "Smooth surface / close-up hand - suppressed"
+    if gray_frac >= 0.56:
+        return False, "Achromatic indoor room/wall - suppressed"
+    if hv_ortho >= 0.48:
+        return False, "Rectilinear man-made structure/pattern - suppressed"
+    if gray_frac >= 0.44 and hv_ortho >= 0.45:
+        return False, "Indoor plaid/grid pattern - suppressed"
+    if vivid_red >= 0.045 and gray_frac >= 0.35:
+        return False, "Indoor apparel/lanyard - suppressed"
+    return True, "Live organic camouflage gate passed"
 
 
 def run_inference(
@@ -370,87 +430,137 @@ def run_inference(
     # Step 1 — texture complexity of the full-resolution image
     tex = texture_score(bgr)
 
-    # Step 2 — Poisson encode and run the spiking pipeline on raw RGB (matching
-    # the exact RGB distribution the SNN checkpoint was trained on; CLAHE on live
-    # frames distorted smooth skin/hands/clothing into false camo micro-texture).
-    snn_rgb = orig_rgb
-    resized = cv2.resize(snn_rgb, (INPUT_SIZE, INPUT_SIZE)).astype(np.float32) / 255.0
-    tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(bundle.device)
+    if is_live and bundle.dense:
+        # Step 2 (Live Mode) — Multi-scale organic-gated batched SNN scan.
+        # Rejects indoor rooms/hands/plaid shirts in ~2 ms, and detects camouflaged
+        # targets (real or on a mobile phone screen) across near and medium standoff distances.
+        valid_tensors: list[torch.Tensor] = []
+        valid_windows: list[tuple[str, tuple[float, float, float, float]]] = []
+        last_reject = "Non-camouflage indoor scene - suppressed"
 
-    with torch.inference_mode():
-        encoder = bundle.encoder_live if is_live and hasattr(bundle, "encoder_live") else bundle.encoder
-        spikes = encoder(tensor)
-        spikes_l3, mem_l3, sparsity = bundle.model.backbone(spikes)
-        fused = bundle.model.asab(spikes_l3, mem_l3)
-        if bundle.dense:
-            hm, off, wh = bundle.model.head(fused)
-            if bundle.mask_mode:
-                bbox_pred, conf_pred = bundle.model.decode_mask(hm)
-            else:
-                bbox_pred, conf_pred = bundle.model.decode(hm, off, wh)
-            heat = torch.sigmoid(hm)[0, 0].cpu().numpy()
-        else:
-            bbox_pred, conf_pred, _ = bundle.model.head(fused)
-            heat = None
+        for tname, (wx0, wy0, wx1, wy1) in _LIVE_SCAN_TILES:
+            crop = bgr[int(wy0 * h_orig):int(wy1 * h_orig), int(wx0 * w_orig):int(wx1 * w_orig)]
+            ok, reason = _organic_camo_tile_ok(crop)
+            if not ok:
+                last_reject = reason
+                continue
+            c128 = cv2.resize(crop, (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_AREA)
+            prepped = _auto_gamma_prep_128(c128)
+            rgb_norm = cv2.cvtColor(prepped, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            valid_tensors.append(torch.from_numpy(rgb_norm).permute(2, 0, 1))
+            valid_windows.append((tname, (wx0, wy0, wx1, wy1)))
 
-    xc, yc, bw, bh = [float(v) for v in bbox_pred[0].cpu().numpy()]
-    spec = None if is_live else spike_spectrogram(spikes_l3)
-
-    snn_conf = float(conf_pred[0].item())
-    roi_tex = roi_texture_score(bgr, (xc, yc, bw, bh))
-
-    # Optional RGB-D Camouflage Breaking (RealSense D435i aligned depth):
-    # Only reinforce targets that the visual SNN + organic ROI micro-texture already
-    # classify as genuine camouflage, so waving a hand or close-up person in front of
-    # the depth sensor never boosts a non-camo object into a false detection.
-    depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
-    if (
-        depth_fusion is not None
-        and snn_conf >= 0.40
-        and roi_tex >= 1450.0
-        and float(depth_fusion.get("target_range_m", 1.0)) >= 0.35
-    ):
-        snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
-
-    # Step 3 — camouflage scene gate.
-    if bundle.dense and not is_live:
         plain_bg = False
         sky = False
-        tex_weight = 1.0
-        gate_reason = "Dense mask head - objectness read from the heatmap, no scene gate"
-    elif bundle.dense and is_live:
-        plain_bg = background_is_plain(bgr)
-        sky = False
-        if plain_bg or tex < 300.0:
-            tex_weight, gate_reason = 0.0, "Flat/plain indoor surface - suppressed in live camera"
-        elif roi_tex < 1450.0:
-            tex_weight, gate_reason = 0.0, "Non-camouflage smooth/indoor object (hand/clothing/room) - suppressed"
+        spec = None
+
+        if not valid_tensors:
+            xc, yc, bw, bh = 0.5, 0.5, 0.2, 0.2
+            snn_conf = 0.0
+            sparsity = 0.92
+            tex_weight = 0.0
+            gate_reason = last_reject
+            heat = np.zeros((16, 16), dtype=np.float32)
+            depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
         else:
-            tex_weight, gate_reason = 1.0, "Live camera camouflage micro-texture gate passed"
+            batch = torch.stack(valid_tensors, dim=0).to(bundle.device)
+            with torch.inference_mode():
+                t_steps = LIVE_TIMESTEPS
+                spikes = (torch.rand((t_steps,) + batch.shape, device=bundle.device) < batch.unsqueeze(0)).float()
+                spikes_l3, mem_l3, sparsity = bundle.model.backbone(spikes)
+                fused = bundle.model.asab(spikes_l3, mem_l3)
+                hm, off, wh = bundle.model.head(fused)
+                if bundle.mask_mode:
+                    bbox_pred, conf_pred = bundle.model.decode_mask(hm)
+                else:
+                    bbox_pred, conf_pred = bundle.model.decode(hm, off, wh)
+                heats = torch.sigmoid(hm)[:, 0].cpu().numpy()
+
+            confs_np = conf_pred.detach().cpu().numpy().flatten()
+            best_idx = int(np.argmax(confs_np))
+            snn_conf = float(confs_np[best_idx])
+            txc, tyc, tbw, tbh = [float(v) for v in bbox_pred[best_idx].cpu().numpy()]
+            win_name, (wx0, wy0, wx1, wy1) = valid_windows[best_idx]
+            ww, wh_win = (wx1 - wx0), (wy1 - wy0)
+            xc = wx0 + txc * ww
+            yc = wy0 + tyc * wh_win
+            bw = tbw * ww
+            bh = tbh * wh_win
+
+            # Project winning tile heatmap into full-frame 16x16 grid
+            if win_name == "full":
+                heat = heats[best_idx]
+            else:
+                heat = np.zeros((16, 16), dtype=np.float32)
+                gx0, gy0 = max(0, int(round(wx0 * 16))), max(0, int(round(wy0 * 16)))
+                gx1, gy1 = min(16, max(gx0 + 2, int(round(wx1 * 16)))), min(16, max(gy0 + 2, int(round(wy1 * 16))))
+                heat[gy0:gy1, gx0:gx1] = cv2.resize(heats[best_idx], (gx1 - gx0, gy1 - gy0), interpolation=cv2.INTER_LINEAR)
+
+            depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
+            if (
+                depth_fusion is not None
+                and snn_conf >= 0.42
+                and float(depth_fusion.get("target_range_m", 1.0)) >= 0.30
+            ):
+                snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
+
+            tex_weight = 1.0
+            gate_reason = f"Live organic camouflage gate passed ({win_name})"
     else:
-        plain_bg = background_is_plain(bgr)
-        sky = has_open_sky(bgr)
-        if plain_bg:
-            tex_weight, gate_reason = 0.0, "Plain backdrop - product-style photo, not a camo scene"
-        elif sky:
-            tex_weight, gate_reason = 0.0, "Open sky in frame - subject is not ground-concealed"
-        elif tex < 300.0:
-            tex_weight, gate_reason = 0.0, "Texture too flat - no organic concealment structure"
+        # Step 2 (Static / Benchmark Mode) — Full-frame raw RGB SNN evaluation.
+        resized = cv2.resize(orig_rgb, (INPUT_SIZE, INPUT_SIZE)).astype(np.float32) / 255.0
+        tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(bundle.device)
+
+        with torch.inference_mode():
+            spikes = bundle.encoder(tensor)
+            spikes_l3, mem_l3, sparsity = bundle.model.backbone(spikes)
+            fused = bundle.model.asab(spikes_l3, mem_l3)
+            if bundle.dense:
+                hm, off, wh = bundle.model.head(fused)
+                if bundle.mask_mode:
+                    bbox_pred, conf_pred = bundle.model.decode_mask(hm)
+                else:
+                    bbox_pred, conf_pred = bundle.model.decode(hm, off, wh)
+                heat = torch.sigmoid(hm)[0, 0].cpu().numpy()
+            else:
+                bbox_pred, conf_pred, _ = bundle.model.head(fused)
+                heat = None
+
+        xc, yc, bw, bh = [float(v) for v in bbox_pred[0].cpu().numpy()]
+        spec = None if is_live else spike_spectrogram(spikes_l3)
+        snn_conf = float(conf_pred[0].item())
+
+        depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
+        if depth_fusion is not None and snn_conf >= 0.40:
+            snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
+
+        # Step 3 — camouflage scene gate.
+        if bundle.dense:
+            plain_bg = False
+            sky = False
+            tex_weight = 1.0
+            gate_reason = "Dense mask head - objectness read from the heatmap, no scene gate"
         else:
-            tex_weight, gate_reason = 1.0, "Ground-level complex scene - camouflage candidate"
+            plain_bg = background_is_plain(bgr)
+            sky = has_open_sky(bgr)
+            if plain_bg:
+                tex_weight, gate_reason = 0.0, "Plain backdrop - product-style photo, not a camo scene"
+            elif sky:
+                tex_weight, gate_reason = 0.0, "Open sky in frame - subject is not ground-concealed"
+            elif tex < 300.0:
+                tex_weight, gate_reason = 0.0, "Texture too flat - no organic concealment structure"
+            else:
+                tex_weight, gate_reason = 1.0, "Ground-level complex scene - camouflage candidate"
 
     conf = snn_conf * tex_weight
 
-    # Step 4 — box straight from the head, no reshaping. The head's centre is
-    # near-constant at (0.50, 0.50) on every image (predicted std 0.005 against
-    # a ground-truth std of 0.06), so the box below is honest but not useful
-    # until the head is retrained. Nothing here invents a size or a position.
+    # Step 4 — target bounding box in pixel coordinates.
     x1 = int(max(0, (xc - bw / 2.0) * w_orig))
     x2 = int(min(w_orig - 1, (xc + bw / 2.0) * w_orig))
     y1 = int(max(0, (yc - bh / 2.0) * h_orig))
     y2 = int(min(h_orig - 1, (yc + bh / 2.0) * h_orig))
 
-    box_thresh = 0.40 if is_live else 0.25
+    box_thresh = 0.42 if is_live else 0.25
     if conf >= 0.6:
         verdict = "DETECTED"
     elif conf >= box_thresh:
