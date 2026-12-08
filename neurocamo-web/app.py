@@ -587,10 +587,12 @@ def _quality_params(stream_quality: str) -> tuple[int, int]:
     sq = (stream_quality or "high").lower()
     if sq in ("1080p", "fhd"):
         return 1920, 85
+    if sq in ("ultralow", "low"):
+        return 240, 30
     if sq == "fast":
-        return 424, 50
+        return 360, 38
     if sq == "medium":
-        return 480, 65
+        return 480, 60
     return 640, 80
 
 
