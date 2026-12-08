@@ -1255,32 +1255,63 @@ _rs_align = None
 _rs_depth_scale = 0.001
 
 
+def _reset_rs_pipeline():
+    global _rs_pipeline, _rs_align
+    if _rs_pipeline is not None:
+        try:
+            _rs_pipeline.stop()
+        except Exception:
+            pass
+        _rs_pipeline = None
+        _rs_align = None
+
+
 def _get_rs_pipeline():
     global _rs_pipeline, _rs_align, _rs_depth_scale
     if not _RS_AVAILABLE:
         raise RuntimeError("pyrealsense2 not installed")
     if _rs_pipeline is None:
-        pipe = rs.pipeline()
-        cfg = rs.config()
-        try:
-            cfg.enable_stream(rs.stream.color, 424, 240, rs.format.bgr8, 30)
-            cfg.enable_stream(rs.stream.depth, 424, 240, rs.format.z16, 30)
-            profile = pipe.start(cfg)
-        except Exception:
+        # Try fast 424x240 color+depth, then 640x480 color+depth, then 640x480 color-only.
+        attempts = [
+            (424, 240, True),
+            (640, 480, True),
+            (640, 480, False),
+        ]
+        last_err = None
+        pipe = None
+        profile = None
+        for w, h, with_depth in attempts:
+            candidate = rs.pipeline()
             cfg = rs.config()
-            cfg.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+            cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, 30)
+            if with_depth:
+                cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, 30)
             try:
-                cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
-            except Exception:
-                pass
-            profile = pipe.start(cfg)
+                profile = candidate.start(cfg)
+                pipe = candidate
+                break
+            except Exception as err:
+                last_err = err
+                try:
+                    candidate.stop()
+                except Exception:
+                    pass
+        if pipe is None or profile is None:
+            raise RuntimeError(f"Could not start RealSense pipeline: {last_err}")
         try:
             _rs_depth_scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
             _rs_align = rs.align(rs.stream.color)
         except Exception:
             _rs_align = None
-        for _ in range(10):
-            pipe.wait_for_frames()
+        try:
+            for _ in range(5):
+                pipe.wait_for_frames(timeout_ms=1500)
+        except Exception:
+            try:
+                pipe.stop()
+            except Exception:
+                pass
+            raise
         _rs_pipeline = pipe
     return _rs_pipeline
 
@@ -1294,8 +1325,14 @@ def detect_realsense():
         stream_quality = str(body.get("stream_quality", request.args.get("stream_quality", "high")))
         depth_m = None
         with _rs_lock:
-            pipeline = _get_rs_pipeline()
-            frames = pipeline.wait_for_frames(timeout_ms=1500)
+            try:
+                pipeline = _get_rs_pipeline()
+                frames = pipeline.wait_for_frames(timeout_ms=1500)
+            except Exception:
+                # Pipeline may have stopped or hit a USB hiccup; reset and restart once.
+                _reset_rs_pipeline()
+                pipeline = _get_rs_pipeline()
+                frames = pipeline.wait_for_frames(timeout_ms=2000)
             # Drain internal buffer queue to always grab the absolute freshest live frame (zero backlog lag)
             while True:
                 newer = pipeline.poll_for_frames()
