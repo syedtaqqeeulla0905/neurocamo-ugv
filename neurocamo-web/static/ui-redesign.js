@@ -25,11 +25,21 @@
       ],
       power: ["livePowerStrip"],
       gps: ["gpsLoraPanel"],
-      rover: ["roverControlPanel"],
     };
 
+    function syncRoverWidgetVisibility(activeSubtab) {
+      const panel = document.getElementById("roverControlPanel");
+      const toggleBtn = document.getElementById("btnToggleRoverWidget");
+      const reconActive = document.getElementById("view-recon")?.classList.contains("active");
+      const wantOpen = localStorage.getItem("neurocamo_rover_widget_vis") !== "0";
+      const show = Boolean(reconActive && activeSubtab === "detection" && wantOpen);
+      if (panel) panel.classList.toggle("subtab-hidden", !show);
+      if (toggleBtn) toggleBtn.classList.toggle("active", wantOpen);
+    }
+
     function activateSubtab(name) {
-      bar.querySelectorAll(".recon-subtab").forEach((b) => {
+      bar.dataset.activeSubtab = name;
+      bar.querySelectorAll(".recon-subtab[data-subtab]").forEach((b) => {
         b.classList.toggle("active", b.getAttribute("data-subtab") === name);
       });
       Object.entries(groups).forEach(([key, ids]) => {
@@ -39,12 +49,13 @@
           if (el) el.classList.toggle("subtab-hidden", !show);
         });
       });
+      syncRoverWidgetVisibility(name);
       if (name === "power") {
         requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
       }
     }
 
-    bar.querySelectorAll(".recon-subtab").forEach((btn) => {
+    bar.querySelectorAll(".recon-subtab[data-subtab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         // Ensure top-level view-recon is active when clicking a workspace subtab
         const reconView = document.getElementById("view-recon");
@@ -58,13 +69,119 @@
       });
     });
 
-    // Hide subtabs bar when switching to full SNN Core or Power & Efficiency views
+    const toggleBtn = document.getElementById("btnToggleRoverWidget");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        const cur = localStorage.getItem("neurocamo_rover_widget_vis") !== "0";
+        localStorage.setItem("neurocamo_rover_widget_vis", cur ? "0" : "1");
+        syncRoverWidgetVisibility(bar.dataset.activeSubtab || "detection");
+      });
+    }
+
+    // Hide subtabs bar & floating widget when switching to SNN Core or Power & Efficiency views
     document.querySelectorAll(".nav-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
         const target = tab.getAttribute("data-view");
         bar.classList.toggle("subtab-hidden", target !== "view-recon");
+        syncRoverWidgetVisibility(bar.dataset.activeSubtab || "detection");
       });
     });
+
+    activateSubtab("detection");
+  }
+
+  function initDraggableRoverWidget() {
+    const panel = document.getElementById("roverControlPanel");
+    const handle = document.getElementById("roverWidgetHandle");
+    const minBtn = document.getElementById("btnRoverWidgetMin");
+    const closeBtn = document.getElementById("btnRoverWidgetClose");
+    const bar = document.getElementById("reconSubtabs");
+    if (!panel || !handle) return;
+
+    function clampPos(left, top) {
+      const maxL = Math.max(8, window.innerWidth - panel.offsetWidth - 8);
+      const maxT = Math.max(8, window.innerHeight - panel.offsetHeight - 8);
+      return {
+        left: Math.min(Math.max(8, left), maxL),
+        top: Math.min(Math.max(8, top), maxT),
+      };
+    }
+
+    function applyPos(left, top) {
+      const clamped = clampPos(left, top);
+      panel.style.left = `${clamped.left}px`;
+      panel.style.top = `${clamped.top}px`;
+      panel.style.right = "auto";
+      panel.style.bottom = "auto";
+      return clamped;
+    }
+
+    try {
+      const saved = JSON.parse(localStorage.getItem("neurocamo_rover_widget_pos") || "null");
+      if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+        requestAnimationFrame(() => applyPos(saved.left, saved.top));
+      }
+      if (localStorage.getItem("neurocamo_rover_widget_min") === "1") {
+        panel.classList.add("minimized");
+        if (minBtn) minBtn.textContent = "+";
+      }
+    } catch (_) {}
+
+    let dragState = null;
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      if (e.target.closest("button, input, a")) return;
+      const rect = panel.getBoundingClientRect();
+      dragState = {
+        id: e.pointerId,
+        offsetX: e.clientX - rect.left,
+        offsetY: e.clientY - rect.top,
+      };
+      panel.classList.add("dragging");
+      handle.setPointerCapture(e.pointerId);
+    });
+
+    handle.addEventListener("pointermove", (e) => {
+      if (!dragState || e.pointerId !== dragState.id) return;
+      applyPos(e.clientX - dragState.offsetX, e.clientY - dragState.offsetY);
+    });
+
+    function endDrag(e) {
+      if (!dragState || e.pointerId !== dragState.id) return;
+      panel.classList.remove("dragging");
+      const rect = panel.getBoundingClientRect();
+      try {
+        localStorage.setItem("neurocamo_rover_widget_pos", JSON.stringify({ left: rect.left, top: rect.top }));
+      } catch (_) {}
+      dragState = null;
+    }
+
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+
+    window.addEventListener("resize", () => {
+      if (panel.style.left && panel.style.top) {
+        applyPos(parseFloat(panel.style.left), parseFloat(panel.style.top));
+      }
+    });
+
+    if (minBtn) {
+      minBtn.addEventListener("click", () => {
+        const min = panel.classList.toggle("minimized");
+        minBtn.textContent = min ? "+" : "−";
+        localStorage.setItem("neurocamo_rover_widget_min", min ? "1" : "0");
+      });
+    }
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        localStorage.setItem("neurocamo_rover_widget_vis", "0");
+        panel.classList.add("subtab-hidden");
+        const toggleBtn = document.getElementById("btnToggleRoverWidget");
+        if (toggleBtn) toggleBtn.classList.remove("active");
+        if (bar) bar.dataset.activeSubtab = bar.dataset.activeSubtab || "detection";
+      });
+    }
   }
 
   function initVerdictDisplayObserver() {
@@ -145,6 +262,7 @@
       document.querySelectorAll(".header-dropdown.open").forEach((el) => el.classList.remove("open"));
     });
     initSubtabs();
+    initDraggableRoverWidget();
     initVerdictDisplayObserver();
     initSampleNameObserver();
     initGpsCompactObserver();

@@ -561,3 +561,151 @@ body {
 .text-muted {
   color: var(--text-muted) !important;
 }
+
+/* Draggable Rover Drive Widget on Detection Tab */
+.recon-subtab.rover-widget-toggle {
+  margin-left: auto;
+  border: 1px solid rgba(0, 229, 160, 0.32);
+  color: var(--text-muted);
+}
+
+.recon-subtab.rover-widget-toggle.active {
+  color: #00e5a0;
+  border-color: rgba(0, 229, 160, 0.55);
+  border-bottom: 2px solid #00e5a0;
+  background: rgba(0, 229, 160, 0.08);
+}
+
+.rover-floating-widget {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  width: 390px;
+  max-width: calc(100vw - 24px);
+  z-index: 1200;
+  margin: 0 !important;
+  background: rgba(13, 19, 28, 0.94) !important;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(0, 229, 160, 0.34) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.rover-floating-widget.dragging {
+  box-shadow: 0 20px 44px rgba(0, 229, 160, 0.18), 0 14px 36px rgba(0, 0, 0, 0.65);
+  border-color: rgba(0, 229, 160, 0.65) !important;
+}
+
+.rover-widget-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px !important;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.rover-floating-widget.dragging .rover-widget-header {
+  cursor: grabbing;
+}
+
+.rover-drag-grip {
+  color: rgba(148, 163, 184, 0.75);
+  letter-spacing: -1px;
+  margin-right: 4px;
+  font-size: 13px;
+}
+
+.rover-widget-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rover-win-btn {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px !important;
+  line-height: 1;
+  font-size: 13px !important;
+  font-weight: 700;
+}
+
+.rover-widget-body {
+  padding: 11px 12px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rover-floating-widget.minimized .rover-widget-body {
+  display: none !important;
+}
+
+.rover-widget-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rover-dpad-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 46px);
+  grid-template-rows: repeat(2, 36px);
+  gap: 5px;
+}
+
+.rover-widget-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 145px;
+}
+
+.rover-estop-btn {
+  background: rgba(255, 68, 85, 0.2) !important;
+  border: 1px solid rgba(255, 68, 85, 0.5) !important;
+  color: #ff8a95 !important;
+  height: 36px;
+  width: 100%;
+  font-weight: 700;
+}
+
+.rover-speed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rover-speed-row label {
+  font-size: 11px;
+  color: #8a9bb5;
+  font-weight: 700;
+}
+
+.rover-speed-row input[type="range"] {
+  flex: 1;
+  min-width: 75px;
+}
+
+.rover-speed-row span {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  color: #00e5a0;
+  min-width: 28px;
+  text-align: right;
+}
+
+.rover-widget-note {
+  font-size: 11px;
+  color: #8a9bb5;
+  border-top: 1px solid var(--border-dim);
+  padding-top: 7px;
+}

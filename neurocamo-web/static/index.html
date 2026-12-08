@@ -88,7 +88,7 @@
         <button class="recon-subtab active" type="button" data-subtab="detection">Detection</button>
         <button class="recon-subtab" type="button" data-subtab="power">Power</button>
         <button class="recon-subtab" type="button" data-subtab="gps">GPS &amp; LoRa</button>
-        <button class="recon-subtab" type="button" data-subtab="rover">Rover Drive</button>
+        <button class="recon-subtab rover-widget-toggle active" type="button" id="btnToggleRoverWidget" title="Show or hide the draggable Rover Drive widget on the Detection tab">Rover Widget</button>
       </div>
 
       <!-- Live Hardware Power Telemetry Strip (visible under Power subtab) -->
@@ -314,23 +314,26 @@
           </div>
         </div>
 
-        <!-- Unified GCS Rover Drive (WASD / Arrow Keys / D-Pad + SNN Auto-Tracking) -->
-        <div class="panel-card subtab-hidden" id="roverControlPanel" style="margin-top: 16px;">
-          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <!-- Draggable Rover Drive Widget on Detection Tab (WASD / Arrow Keys / D-Pad + SNN Auto-Tracking) -->
+        <div class="panel-card rover-floating-widget" id="roverControlPanel">
+          <div class="card-header rover-widget-header" id="roverWidgetHandle" title="Drag to move Rover Drive widget anywhere">
             <div class="card-title">
-              <span class="dot-indicator tactical"></span> TACTICAL ROVER DRIVE (ESP32 USB SERIAL · WASD + SNN AUTO-TRACK)
+              <span class="rover-drag-grip" aria-hidden="true">⋮⋮</span>
+              <span class="dot-indicator tactical"></span> ROVER DRIVE
             </div>
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <div class="rover-widget-actions">
               <span class="phase-badge idle" id="motorLinkBadge">Motor link: Not connected</span>
               <span class="phase-badge idle" id="roverCmdBadge">CMD: STOP</span>
               <span class="phase-badge idle" id="depthFusionBadge" style="display: none;">RGB-D: INACTIVE</span>
               <button class="btn btn-sm btn-secondary" id="btnAutoTrack" type="button" title="Let SNN automatically steer rover toward detected camouflaged target">SNN Auto-Track: OFF</button>
+              <button class="btn btn-sm btn-secondary rover-win-btn" id="btnRoverWidgetMin" type="button" title="Collapse / Expand widget">−</button>
+              <button class="btn btn-sm btn-secondary rover-win-btn" id="btnRoverWidgetClose" type="button" title="Hide Rover widget">×</button>
             </div>
           </div>
-          <div class="card-body" id="roverDriveControlsWrap" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 18px; padding: 14px;">
-            <div style="display: flex; align-items: center; gap: 18px; flex-wrap: wrap;">
+          <div class="card-body rover-widget-body" id="roverDriveControlsWrap">
+            <div class="rover-widget-main">
               <!-- On-Screen D-Pad -->
-              <div style="display: grid; grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(2, 40px); gap: 6px;">
+              <div class="rover-dpad-grid">
                 <div></div>
                 <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="f" type="button" title="Forward (W / Up)">W ▲</button>
                 <div></div>
@@ -338,17 +341,16 @@
                 <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="b" type="button" title="Backward (S / Down)">S ▼</button>
                 <button class="btn btn-sm btn-secondary rover-dpad" data-cmd="r" type="button" title="Turn Right (D / Right)">D ▶</button>
               </div>
-              <button class="btn btn-sm" id="btnRoverStop" type="button" style="background: rgba(255,68,85,0.2); border: 1px solid rgba(255,68,85,0.5); color: #ff8a95; height: 40px; padding: 0 16px;">SPACE: E-STOP</button>
-              <div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #cbd5e1;">
-                <div><strong>Keyboard Drive:</strong> Hold <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or Arrow Keys (release = auto-stop)</div>
-                <div style="font-size: 11px; color: #8a9bb5;" id="roverLinkNote">USB Serial → ESP32 DevKit V1 (HW-130). Press Space anytime for Emergency Stop.</div>
+              <div class="rover-widget-side">
+                <button class="btn btn-sm rover-estop-btn" id="btnRoverStop" type="button">SPACE: E-STOP</button>
+                <div class="rover-speed-row">
+                  <label for="roverSpeedSlider">PWM:</label>
+                  <input type="range" id="roverSpeedSlider" min="120" max="255" step="5" value="255" />
+                  <span id="roverSpeedVal">255</span>
+                </div>
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <label for="roverSpeedSlider" style="font-size: 11px; color: #8a9bb5; font-weight: 700;">PWM SPEED:</label>
-              <input type="range" id="roverSpeedSlider" min="120" max="255" step="5" value="255" style="width: 110px;" />
-              <span id="roverSpeedVal" style="font-family: Consolas, monospace; font-size: 12px; color: #00e5a0; min-width: 30px;">255</span>
-            </div>
+            <div class="rover-widget-note" id="roverLinkNote">Hold <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / Arrows · Space = E-STOP</div>
           </div>
         </div>
       </section>
