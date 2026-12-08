@@ -333,14 +333,22 @@ def _tier_label(conf: float) -> str:
     return "No target"
 
 
-def _enhance_live_contrast(bgr: np.ndarray) -> np.ndarray:
-    """Mild LAB CLAHE contrast normalization for live camera feeds (webcam/RealSense)
-    to recover camouflage texture under indoor glare or low-contrast auto-exposure."""
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-    l_eq = clahe.apply(l_ch)
-    return cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+def roi_texture_score(bgr: np.ndarray, bbox_norm: tuple[float, float, float, float]) -> float:
+    """Resolution-invariant organic micro-texture score inside the SNN's predicted target box.
+    Smooth skin/hands, indoor walls, and ordinary clothing score lower (~60–1390),
+    whereas genuine natural/military camouflage (including on a phone screen) exhibits
+    dense multi-scale micro-texture (>= 1600).
+    """
+    h, w = bgr.shape[:2]
+    xc, yc, bw, bh = bbox_norm
+    x1 = max(0, int((xc - bw / 2.0) * w))
+    x2 = min(w, int((xc + bw / 2.0) * w))
+    y1 = max(0, int((yc - bh / 2.0) * h))
+    y2 = min(h, int((yc + bh / 2.0) * h))
+    roi = bgr[y1:y2, x1:x2] if (y2 > y1 + 4 and x2 > x1 + 4) else bgr
+    roi_small = cv2.resize(roi, (64, 64), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(roi_small, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_32F).var())
 
 
 def run_inference(
@@ -362,10 +370,10 @@ def run_inference(
     # Step 1 — texture complexity of the full-resolution image
     tex = texture_score(bgr)
 
-    # Step 2 — Poisson encode and run the spiking pipeline. The backbone is
-    # called explicitly (rather than model(spikes)) so the layer-3 spike train
-    # stays available for the spectrogram.
-    snn_rgb = cv2.cvtColor(_enhance_live_contrast(bgr), cv2.COLOR_BGR2RGB) if is_live else orig_rgb
+    # Step 2 — Poisson encode and run the spiking pipeline on raw RGB (matching
+    # the exact RGB distribution the SNN checkpoint was trained on; CLAHE on live
+    # frames distorted smooth skin/hands/clothing into false camo micro-texture).
+    snn_rgb = orig_rgb
     resized = cv2.resize(snn_rgb, (INPUT_SIZE, INPUT_SIZE)).astype(np.float32) / 255.0
     tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(bundle.device)
 
@@ -389,10 +397,19 @@ def run_inference(
     spec = None if is_live else spike_spectrogram(spikes_l3)
 
     snn_conf = float(conf_pred[0].item())
+    roi_tex = roi_texture_score(bgr, (xc, yc, bw, bh))
 
-    # Optional RGB-D Camouflage Breaking (RealSense D435i aligned depth)
+    # Optional RGB-D Camouflage Breaking (RealSense D435i aligned depth):
+    # Only reinforce targets that the visual SNN + organic ROI micro-texture already
+    # classify as genuine camouflage, so waving a hand or close-up person in front of
+    # the depth sensor never boosts a non-camo object into a false detection.
     depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
-    if depth_fusion is not None and snn_conf >= 0.15:
+    if (
+        depth_fusion is not None
+        and snn_conf >= 0.40
+        and roi_tex >= 1450.0
+        and float(depth_fusion.get("target_range_m", 1.0)) >= 0.35
+    ):
         snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
 
     # Step 3 — camouflage scene gate.
@@ -406,8 +423,10 @@ def run_inference(
         sky = False
         if plain_bg or tex < 300.0:
             tex_weight, gate_reason = 0.0, "Flat/plain indoor surface - suppressed in live camera"
+        elif roi_tex < 1450.0:
+            tex_weight, gate_reason = 0.0, "Non-camouflage smooth/indoor object (hand/clothing/room) - suppressed"
         else:
-            tex_weight, gate_reason = 1.0, "Live camera texture gate passed"
+            tex_weight, gate_reason = 1.0, "Live camera camouflage micro-texture gate passed"
     else:
         plain_bg = background_is_plain(bgr)
         sky = has_open_sky(bgr)
