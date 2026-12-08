@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 
@@ -137,6 +138,7 @@ class ModelBundle:
     """
 
     def __init__(self) -> None:
+        self.infer_lock = threading.Lock()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.encoder = PoissonEncoder(timesteps=TIMESTEPS, gain=1.0).to(self.device)
         # Keep full trained timestep count (default 16) in live mode so RealSense/webcam
@@ -334,15 +336,15 @@ def _tier_label(conf: float) -> str:
 
 
 # Multi-scale normalized windows (x0, y0, x1, y1) for live camera mode:
-# covers full-bleed targets, off-center targets/phones, and 44% medium/far-range zoom tiles.
+# covers full-bleed targets, off-center targets/phones, and 48% medium/far-range zoom tiles.
 _LIVE_SCAN_TILES: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
     ("full",       (0.00, 0.00, 1.00, 1.00)),
     ("center_lg",  (0.13, 0.06, 0.85, 0.82)),
     ("left_mid",   (0.03, 0.06, 0.60, 0.84)),
     ("right_mid",  (0.40, 0.05, 0.98, 0.84)),
-    ("zoom_mid",   (0.28, 0.20, 0.72, 0.78)),
-    ("zoom_left",  (0.08, 0.20, 0.52, 0.78)),
-    ("zoom_right", (0.48, 0.20, 0.92, 0.78)),
+    ("zoom_mid",   (0.26, 0.24, 0.74, 0.74)),
+    ("zoom_left",  (0.06, 0.22, 0.54, 0.76)),
+    ("zoom_right", (0.46, 0.22, 0.94, 0.76)),
 )
 
 _ERODE_5X5 = np.ones((5, 5), dtype=np.uint8)
@@ -364,50 +366,63 @@ def _auto_gamma_prep_128(crop128: np.ndarray) -> np.ndarray:
 
 
 def _organic_camo_tile_ok(crop: np.ndarray) -> tuple[bool, str]:
-    """Fast 96x96 structural & chromatic gate that rejects man-made rectilinear indoor
-    scenes (plaid shirts, walls, doors, monitors, smooth skin/hands) while passing
-    isotropic natural/military camouflage (real or displayed on a mobile phone).
+    """Fast 96x96 rotation-invariant structural & chromatic gate:
+    - Rejects dark/off phone screens & dark cases (lit_frac < 0.60)
+    - Rejects fluorescent-lit cool cyan/blue indoor walls, ceilings, plaid shirts, & sky (cool_cyan >= 0.32)
+    - Rejects neutral white/grey indoor surfaces (gray_frac >= 0.56)
+    - Rejects vivid synthetic/UI/vehicle colors (vivid >= 0.040)
+    - Rejects tilted phones, plaid shirts, & man-made grids at ANY rotation angle via mod-90 orientation peak
+    - Passes isotropic natural/military camouflage (real or displayed on a mobile phone).
     """
     if crop.shape[0] < 16 or crop.shape[1] < 16:
         return False, "Tile too small"
     s96 = cv2.resize(crop, (96, 96), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(s96, cv2.COLOR_BGR2HSV)
-    lit = hsv[:, :, 2] >= 55
-    if int(lit.sum()) < int(96 * 96 * 0.20):
-        return False, "Dark/occluded region"
+    h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    lit = v_ch >= 55
+    lit_frac = float(lit.mean())
+    if lit_frac < 0.60:
+        return False, "Dark/locked phone or shadow - suppressed"
 
-    gray_frac = float(((hsv[:, :, 1] < 34) & lit).sum() / max(1, int(lit.sum())))
-    vivid_red = float(
-        (((hsv[:, :, 0] <= 7) | (hsv[:, :, 0] >= 172)) & (hsv[:, :, 1] > 125) & (hsv[:, :, 2] > 80)).mean()
-    )
+    lit_count = max(1, int(lit.sum()))
+    gray_frac = float(((s_ch < 34) & lit).sum() / lit_count)
+    if gray_frac >= 0.56:
+        return False, "Achromatic indoor room/wall - suppressed"
+
+    cool_cyan = float(((h_ch >= 78) & (h_ch <= 135) & (s_ch >= 18) & lit).sum() / lit_count)
+    if cool_cyan >= 0.32:
+        return False, "Indoor lighting / shirt / sky background - suppressed"
+
+    vivid = float((((h_ch < 22) | (h_ch > 82)) & (s_ch > 145) & (v_ch > 95)).mean())
+    if vivid >= 0.040:
+        return False, "Synthetic UI / non-camouflage colors - suppressed"
 
     g = cv2.cvtColor(s96, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
-    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
-    ang = np.arctan2(gy, gx + 1e-6) * (180.0 / np.pi)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
     mag = np.sqrt(gx * gx + gy * gy)
+    ang_mod90 = np.mod(np.arctan2(np.abs(gy), np.abs(gx) + 1e-6) * (180.0 / np.pi), 90.0)
 
-    # Erode lit region so a dark phone-bezel outer border isn't counted as rectilinear texture
     lit_inner = cv2.erode(lit.astype(np.uint8), _ERODE_5X5) > 0
-    if int(lit_inner.sum()) < 100:
-        lit_inner = lit
-    thr = float(np.percentile(mag[lit_inner], 65))
-    strong = (mag > thr) & lit_inner
-    hv_ortho = float((((ang < 14.0) | (ang > 76.0)) & strong).sum() / max(1, int(strong.sum())))
+    mask = lit_inner if int(lit_inner.sum()) >= 100 else lit
+    thr = float(np.percentile(mag[mask], 65))
+    angs = ang_mod90[(mag > thr) & mask]
+    rot_peak = 0.0
+    if angs.size > 10:
+        for center in range(0, 90, 5):
+            diff = np.abs(angs - center)
+            rot_peak = max(rot_peak, float((np.minimum(diff, 90.0 - diff) <= 12.0).mean()))
+
+    if rot_peak >= 0.46:
+        return False, "Man-made lines / phone bezel / plaid pattern - suppressed"
+    if (gray_frac + cool_cyan) >= 0.52 and rot_peak >= 0.42:
+        return False, "Indoor structured background - suppressed"
 
     s64 = cv2.resize(g, (64, 64), interpolation=cv2.INTER_AREA)
     lap_tex = float(cv2.Laplacian(s64, cv2.CV_32F).var())
-
     if lap_tex < 220.0:
         return False, "Smooth surface / close-up hand - suppressed"
-    if gray_frac >= 0.56:
-        return False, "Achromatic indoor room/wall - suppressed"
-    if hv_ortho >= 0.48:
-        return False, "Rectilinear man-made structure/pattern - suppressed"
-    if gray_frac >= 0.44 and hv_ortho >= 0.45:
-        return False, "Indoor plaid/grid pattern - suppressed"
-    if vivid_red >= 0.045 and gray_frac >= 0.35:
-        return False, "Indoor apparel/lanyard - suppressed"
+
     return True, "Live organic camouflage gate passed"
 
 
@@ -432,10 +447,8 @@ def run_inference(
 
     if is_live and bundle.dense:
         # Step 2 (Live Mode) — Multi-scale organic-gated batched SNN scan.
-        # Rejects indoor rooms/hands/plaid shirts in ~2 ms, and detects camouflaged
-        # targets (real or on a mobile phone screen) across near and medium standoff distances.
         valid_tensors: list[torch.Tensor] = []
-        valid_windows: list[tuple[str, tuple[float, float, float, float]]] = []
+        valid_windows: list[tuple[str, np.ndarray, tuple[float, float, float, float]]] = []
         last_reject = "Non-camouflage indoor scene - suppressed"
 
         for tname, (wx0, wy0, wx1, wy1) in _LIVE_SCAN_TILES:
@@ -448,7 +461,7 @@ def run_inference(
             prepped = _auto_gamma_prep_128(c128)
             rgb_norm = cv2.cvtColor(prepped, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
             valid_tensors.append(torch.from_numpy(rgb_norm).permute(2, 0, 1))
-            valid_windows.append((tname, (wx0, wy0, wx1, wy1)))
+            valid_windows.append((tname, crop, (wx0, wy0, wx1, wy1)))
 
         plain_bg = False
         sky = False
@@ -464,7 +477,7 @@ def run_inference(
             depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
         else:
             batch = torch.stack(valid_tensors, dim=0).to(bundle.device)
-            with torch.inference_mode():
+            with bundle.infer_lock, torch.inference_mode():
                 t_steps = LIVE_TIMESTEPS
                 spikes = (torch.rand((t_steps,) + batch.shape, device=bundle.device) < batch.unsqueeze(0)).float()
                 spikes_l3, mem_l3, sparsity = bundle.model.backbone(spikes)
@@ -477,41 +490,77 @@ def run_inference(
                 heats = torch.sigmoid(hm)[:, 0].cpu().numpy()
 
             confs_np = conf_pred.detach().cpu().numpy().flatten()
-            best_idx = int(np.argmax(confs_np))
-            snn_conf = float(confs_np[best_idx])
-            txc, tyc, tbw, tbh = [float(v) for v in bbox_pred[best_idx].cpu().numpy()]
-            win_name, (wx0, wy0, wx1, wy1) = valid_windows[best_idx]
-            ww, wh_win = (wx1 - wx0), (wy1 - wy0)
-            xc = wx0 + txc * ww
-            yc = wy0 + tyc * wh_win
-            bw = tbw * ww
-            bh = tbh * wh_win
+            boxes_np = bbox_pred.detach().cpu().numpy()
+            best_idx = -1
+            best_conf = -1.0
 
-            # Project winning tile heatmap into full-frame 16x16 grid
-            if win_name == "full":
-                heat = heats[best_idx]
-            else:
+            for idx_cand, c_val in enumerate(confs_np):
+                txc_c, tyc_c, tbw_c, tbh_c = [float(v) for v in boxes_np[idx_cand]]
+                # Reject thin 1D bezel-edge slivers or tiny noise blobs
+                if (
+                    tbw_c < 0.16
+                    or tbh_c < 0.16
+                    or (tbw_c / max(tbh_c, 1e-4)) > 3.0
+                    or (tbh_c / max(tbw_c, 1e-4)) > 3.0
+                ):
+                    continue
+                # Verify predicted target ROI itself is well-lit (not straddling a black phone screen)
+                crop_cand = valid_windows[idx_cand][1]
+                ch, cw = crop_cand.shape[:2]
+                bx0 = max(0, int((txc_c - tbw_c / 2.0) * cw))
+                bx1 = min(cw, int((txc_c + tbw_c / 2.0) * cw))
+                by0 = max(0, int((tyc_c - tbh_c / 2.0) * ch))
+                by1 = min(ch, int((tyc_c + tbh_c / 2.0) * ch))
+                roi_cand = crop_cand[by0:by1, bx0:bx1]
+                if roi_cand.size > 0:
+                    roi_v = cv2.cvtColor(cv2.resize(roi_cand, (32, 32)), cv2.COLOR_BGR2HSV)[:, :, 2]
+                    if float((roi_v >= 50).mean()) < 0.68:
+                        continue
+                if float(c_val) > best_conf:
+                    best_conf = float(c_val)
+                    best_idx = idx_cand
+
+            if best_idx < 0:
+                xc, yc, bw, bh = 0.5, 0.5, 0.2, 0.2
+                snn_conf = 0.0
+                tex_weight = 0.0
+                gate_reason = "Phone bezel / dark boundary artifact - suppressed"
                 heat = np.zeros((16, 16), dtype=np.float32)
-                gx0, gy0 = max(0, int(round(wx0 * 16))), max(0, int(round(wy0 * 16)))
-                gx1, gy1 = min(16, max(gx0 + 2, int(round(wx1 * 16)))), min(16, max(gy0 + 2, int(round(wy1 * 16))))
-                heat[gy0:gy1, gx0:gx1] = cv2.resize(heats[best_idx], (gx1 - gx0, gy1 - gy0), interpolation=cv2.INTER_LINEAR)
+                depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
+            else:
+                snn_conf = best_conf
+                txc, tyc, tbw, tbh = [float(v) for v in boxes_np[best_idx]]
+                win_name, _, (wx0, wy0, wx1, wy1) = valid_windows[best_idx]
+                ww, wh_win = (wx1 - wx0), (wy1 - wy0)
+                xc = wx0 + txc * ww
+                yc = wy0 + tyc * wh_win
+                bw = tbw * ww
+                bh = tbh * wh_win
 
-            depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
-            if (
-                depth_fusion is not None
-                and snn_conf >= 0.42
-                and float(depth_fusion.get("target_range_m", 1.0)) >= 0.30
-            ):
-                snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
+                if win_name == "full":
+                    heat = heats[best_idx]
+                else:
+                    heat = np.zeros((16, 16), dtype=np.float32)
+                    gx0, gy0 = max(0, int(round(wx0 * 16))), max(0, int(round(wy0 * 16)))
+                    gx1, gy1 = min(16, max(gx0 + 2, int(round(wx1 * 16)))), min(16, max(gy0 + 2, int(round(wy1 * 16))))
+                    heat[gy0:gy1, gx0:gx1] = cv2.resize(heats[best_idx], (gx1 - gx0, gy1 - gy0), interpolation=cv2.INTER_LINEAR)
 
-            tex_weight = 1.0
-            gate_reason = f"Live organic camouflage gate passed ({win_name})"
+                depth_fusion = compute_depth_salience(depth_m, (xc, yc, bw, bh))
+                if (
+                    depth_fusion is not None
+                    and snn_conf >= 0.42
+                    and float(depth_fusion.get("target_range_m", 1.0)) >= 0.30
+                ):
+                    snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
+
+                tex_weight = 1.0
+                gate_reason = f"Live organic camouflage gate passed ({win_name})"
     else:
         # Step 2 (Static / Benchmark Mode) — Full-frame raw RGB SNN evaluation.
         resized = cv2.resize(orig_rgb, (INPUT_SIZE, INPUT_SIZE)).astype(np.float32) / 255.0
         tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(bundle.device)
 
-        with torch.inference_mode():
+        with bundle.infer_lock, torch.inference_mode():
             spikes = bundle.encoder(tensor)
             spikes_l3, mem_l3, sparsity = bundle.model.backbone(spikes)
             fused = bundle.model.asab(spikes_l3, mem_l3)

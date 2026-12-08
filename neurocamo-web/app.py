@@ -1329,13 +1329,21 @@ def _get_rs_pipeline():
         if pipe is None or profile is None:
             raise RuntimeError(f"Could not start RealSense pipeline: {last_err}")
         try:
+            for sensor in profile.get_device().query_sensors():
+                if sensor.supports(rs.option.enable_auto_exposure):
+                    sensor.set_option(rs.option.enable_auto_exposure, 1)
+                if sensor.supports(rs.option.enable_auto_white_balance):
+                    sensor.set_option(rs.option.enable_auto_white_balance, 1)
+        except Exception:
+            pass
+        try:
             _rs_depth_scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
             _rs_align = rs.align(rs.stream.color)
         except Exception:
             _rs_align = None
         try:
-            for _ in range(5):
-                pipe.wait_for_frames(timeout_ms=1500)
+            for _ in range(18):
+                pipe.wait_for_frames(timeout_ms=2000)
         except Exception:
             try:
                 pipe.stop()
