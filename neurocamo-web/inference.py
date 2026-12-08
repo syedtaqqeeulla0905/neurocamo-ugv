@@ -396,11 +396,18 @@ def run_inference(
         snn_conf = min(0.99, snn_conf + float(depth_fusion["fusion_boost"]))
 
     # Step 3 — camouflage scene gate.
-    if bundle.dense:
+    if bundle.dense and not is_live:
         plain_bg = False
         sky = False
         tex_weight = 1.0
         gate_reason = "Dense mask head - objectness read from the heatmap, no scene gate"
+    elif bundle.dense and is_live:
+        plain_bg = background_is_plain(bgr)
+        sky = False
+        if plain_bg or tex < 300.0:
+            tex_weight, gate_reason = 0.0, "Flat/plain indoor surface - suppressed in live camera"
+        else:
+            tex_weight, gate_reason = 1.0, "Live camera texture gate passed"
     else:
         plain_bg = background_is_plain(bgr)
         sky = has_open_sky(bgr)
@@ -424,9 +431,10 @@ def run_inference(
     y1 = int(max(0, (yc - bh / 2.0) * h_orig))
     y2 = int(min(h_orig - 1, (yc + bh / 2.0) * h_orig))
 
+    box_thresh = 0.40 if is_live else 0.25
     if conf >= 0.6:
         verdict = "DETECTED"
-    elif conf >= 0.25:
+    elif conf >= box_thresh:
         verdict = "POSSIBLE TARGET"
     else:
         verdict = "NO CAMO DETECTED"
@@ -438,7 +446,7 @@ def run_inference(
     thickness = max(2, round(min(h_orig, w_orig) / 320))
     font_scale = max(0.5, min(h_orig, w_orig) / 900)
 
-    if conf >= 0.25:
+    if conf >= box_thresh:
         # Draw bounding box & target badge using shared display tier wording
         cv2.rectangle(result, (x1, y1), (x2, y2), color, thickness)
         label = f"NEUROCAMO {conf * 100:.1f}%  {_tier_label(conf)}"
@@ -479,7 +487,7 @@ def run_inference(
         "sparsity": round(float(sparsity), 6),
         "plain_background": True if plain_bg else False,
         "open_sky": True if sky else False,
-        "bbox_drawn": True if conf >= 0.25 else False,
+        "bbox_drawn": True if conf >= box_thresh else False,
         "bbox_px": [int(x1), int(y1), int(x2), int(y2)],
         "bbox_norm": [float(xc), float(yc), float(bw), float(bh)],
         "image_size": [int(w_orig), int(h_orig)],
